@@ -236,9 +236,12 @@ public class KafkaPartitionSplitReaderTest {
         // Validate pendingRecords
         assertThat(pendingRecords).isNotNull();
         assertThat((long) pendingRecords.get().getValue()).isEqualTo(NUM_RECORDS_PER_PARTITION - 1);
+        assertThat(recordsLag(metricListener, topic1Name)).isEqualTo(NUM_RECORDS_PER_PARTITION - 1);
         for (int i = 1; i < NUM_RECORDS_PER_PARTITION; i++) {
             reader.fetch();
             assertThat((long) pendingRecords.get().getValue())
+                    .isEqualTo(NUM_RECORDS_PER_PARTITION - i - 1);
+            assertThat(recordsLag(metricListener, topic1Name))
                     .isEqualTo(NUM_RECORDS_PER_PARTITION - i - 1);
         }
         // Add another split
@@ -251,6 +254,10 @@ public class KafkaPartitionSplitReaderTest {
             reader.fetch();
             assertThat((long) pendingRecords.get().getValue())
                     .isEqualTo(NUM_RECORDS_PER_PARTITION - i - 1);
+            // The fully read partition adds nothing, so the other one carries the whole total.
+            assertThat(recordsLag(metricListener, topic2Name))
+                    .isEqualTo(NUM_RECORDS_PER_PARTITION - i - 1);
+            assertThat(recordsLag(metricListener, topic1Name)).isZero();
         }
     }
 
@@ -721,6 +728,19 @@ public class KafkaPartitionSplitReaderTest {
                                 Collections.singleton(unassignedWithoutOffset)))
                 .containsExactly(entry(unassignedWithOffset, new OffsetAndMetadata(2L)));
         assertThat(reader.lastCommittedOffsets).doesNotContainKey(unassignedWithOffset);
+    }
+
+    private static long recordsLag(MetricListener metricListener, String topic) {
+        final Optional<Gauge<Long>> recordsLag =
+                metricListener.getGauge(
+                        KafkaSourceReaderMetrics.KAFKA_SOURCE_READER_METRIC_GROUP,
+                        KafkaSourceReaderMetrics.TOPIC_GROUP,
+                        topic,
+                        KafkaSourceReaderMetrics.PARTITION_GROUP,
+                        "0",
+                        KafkaSourceReaderMetrics.RECORDS_LAG_METRIC_GAUGE);
+        assertThat(recordsLag).isPresent();
+        return recordsLag.get().getValue();
     }
 
     // ------------------
