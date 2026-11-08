@@ -65,6 +65,18 @@ under the License.
                                     <systemPropertyVariables>
                                         <moduleDir>${project.basedir}</moduleDir>
                                     </systemPropertyVariables>
+                                    <properties>
+                                        <!-- Fail a hung end-to-end test method after 15 minutes, with a
+                                            thread dump, instead of letting it consume the CI step timeout.
+                                            Same settings as flink-connector-kafka/pom.xml, which explains
+                                            each of them: keep the two in step. -->
+                                        <configurationParameters>
+                                            junit.jupiter.execution.timeout.testable.method.default = 15 m
+                                            junit.jupiter.execution.timeout.thread.mode.default = SEPARATE_THREAD
+                                            junit.jupiter.execution.timeout.mode = disabled_on_debug
+                                            junit.jupiter.execution.timeout.threaddump.enabled = true
+                                        </configurationParameters>
+                                    </properties>
                                 </configuration>
                             </execution>
                         </executions>
