@@ -530,6 +530,8 @@ ROW<`version` INT, `behavior` STRING>
 
 默认值 `group-offsets` 表示从 Kafka 中最近一次已提交的偏移量开始消费。
 
+启动模式只决定从哪里开始读取。如果 source 随后落后于 topic 的保留时间，或者从偏移量已被删除的 checkpoint 恢复，`earliest-offset`、`latest-offset` 和 `timestamp` 会从日志中仍然存在的最早偏移量继续读取。如果 topic 被截断或重新创建，恢复的位置也可能超出日志末尾，此时 source 会重新读取日志中仍然存在的所有记录。故障转移后基于镜像 topic 恢复 savepoint 时也会如此：source 会读取起始偏移量之前的记录，这些记录对于事件时间窗口可能是迟到数据。如需跳到日志末尾，请设置 `'properties.auto.offset.reset' = 'latest'`。
+
 如果使用了 `timestamp`，必须使用另外一个配置项 `scan.startup.timestamp-millis` 来指定一个从格林尼治标准时间 1970 年 1 月 1 日 00:00:00.000 开始计算的毫秒单位时间戳作为起始时间。
 
 如果使用了 `specific-offsets`，必须使用另外一个配置项 `scan.startup.specific-offsets` 来为每个 partition 指定起始偏移量，

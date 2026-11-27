@@ -587,6 +587,8 @@ The config option `scan.startup.mode` specifies the startup mode for Kafka consu
 
 The default option value is `group-offsets` which indicates to consume from last committed offsets in Kafka brokers.
 
+The startup mode only selects where reading starts. If the source later falls behind topic retention, or is restored from a checkpoint whose offsets were already deleted, `earliest-offset`, `latest-offset` and `timestamp` continue from the earliest offset still in the log. If the topic was truncated or recreated, a restored position can also be above the end of the log; the source then rereads every record still in the log. The same happens when a savepoint is restored against a mirror of the topic after a failover: the source then reads records from before the starting offsets, which can be late for event-time windows. Set `'properties.auto.offset.reset' = 'latest'` to skip to the end of the log instead.
+
 If `timestamp` is specified, another config option `scan.startup.timestamp-millis` is required to specify a specific startup timestamp in milliseconds since January 1, 1970 00:00:00.000 GMT.
 
 If `specific-offsets` is specified, another config option `scan.startup.specific-offsets` is required to specify specific startup offsets for each partition,
