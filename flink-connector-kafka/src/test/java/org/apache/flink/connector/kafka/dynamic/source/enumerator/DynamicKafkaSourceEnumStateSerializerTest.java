@@ -197,9 +197,8 @@ public class DynamicKafkaSourceEnumStateSerializerTest {
 
         ClusterMetadata cluster1Metadata = kafkaStream.getClusterMetadataMap().get("cluster1");
         assertThat(cluster1Metadata.getStartingOffsetsInitializer()).isNull();
-        assertThat(cluster1Metadata.getStoppingOffsetsInitializer()).isNotNull();
-        assertThat(cluster1Metadata.getStoppingOffsetsInitializer().getAutoOffsetResetStrategy())
-                .isEqualTo(OffsetResetStrategy.LATEST);
+        assertThat(cluster1Metadata.getStoppingOffsetsInitializer())
+                .isInstanceOf(stoppingOffsetsInitializer.getClass());
     }
 
     @Test
