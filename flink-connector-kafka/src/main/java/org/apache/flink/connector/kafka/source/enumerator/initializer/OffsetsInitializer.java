@@ -62,8 +62,12 @@ public interface OffsetsInitializer extends Serializable {
     /**
      * Get the auto offset reset strategy in case the initialized offsets falls out of the range.
      *
-     * <p>The OffsetStrategy is only used when the offset initializer is used to initialize the
-     * starting offsets and the starting offsets is out of range.
+     * <p>The strategy is only used when the offset initializer is used to initialize the starting
+     * offsets. It applies whenever the position of a split is out of range: a starting offset that
+     * is not in the log, or the position of a running or restored split that later left the log,
+     * either because it fell behind retention or because it is above the log end after the topic
+     * was truncated or recreated. An explicitly configured {@code auto.offset.reset} takes
+     * precedence.
      *
      * @return An {@link OffsetResetStrategy} to use if the initialized offsets are out of the
      *     range.

@@ -226,7 +226,7 @@ Kafka Source 支持流式和批式两种运行模式。默认情况下，KafkaSo
 Kafka consumer 的配置可以参考 [Apache Kafka 文档](http://kafka.apache.org/documentation/#consumerconfigs)。
 
 请注意，构建器会设置以下配置项：
-- 如果未显式配置 ```auto.offset.reset```，则会基于 OffsetsInitializer#getAutoOffsetResetStrategy() 设置该配置。起始 offset 初始化器用于选择初始读取位置，而显式配置的 ```auto.offset.reset``` 用于控制已初始化的位置随后变得不可用时的处理方式。
+- 如果未显式配置 ```auto.offset.reset```，则会基于 OffsetsInitializer#getAutoOffsetResetStrategy() 设置该配置。起始 offset 初始化器用于选择初始读取位置，而显式配置的 ```auto.offset.reset``` 用于控制已初始化的位置随后变得不可用时的处理方式。```OffsetsInitializer.earliest()```、```latest()``` 和 ```timestamp(long)``` 使用 ```EARLIEST```：如果 source 落后于 topic 的保留时间，或者从 offset 已被删除的 checkpoint 恢复，source 会从日志中仍然存在的最早 offset 继续读取，而不会跳过剩余的记录。如果 topic 被截断或重新创建，恢复的位置也可能超出日志末尾，此时 source 会重新读取日志中仍然存在的所有记录。故障转移后基于镜像 topic 恢复 savepoint 时也会如此：source 会读取起始 offset 之前的记录，这些记录对于事件时间窗口可能是迟到数据。如需跳到日志末尾，请将 ```auto.offset.reset``` 设置为 ```latest```。
 - ```partition.discovery.interval.ms``` 会在批模式下被覆盖为 -1
 
 ### 动态分区检查
