@@ -244,6 +244,14 @@ Please note that the following keys will be set by the builder:
   for the starting offsets unless it is explicitly configured. The initializer selects the initial
   position, while an explicitly configured ```auto.offset.reset``` controls what happens if an
   initialized position later becomes unavailable.
+  ```OffsetsInitializer.earliest()```, ```latest()``` and ```timestamp(long)``` use ```EARLIEST```:
+  if the source falls behind topic retention, or is restored from a checkpoint whose offsets were
+  already deleted, it continues from the earliest offset still in the log instead of skipping the
+  remaining records. If the topic was truncated or recreated, a restored position can also be
+  above the end of the log; the source then rereads every record still in the log. The same
+  happens when a savepoint is restored against a mirror of the topic after a failover: the source
+  then reads records from before the starting offsets, which can be late for event-time windows.
+  Set ```auto.offset.reset``` to ```latest``` to skip to the end of the log instead.
 - ```partition.discovery.interval.ms``` is overridden to -1 when
   ```setBounded(OffsetsInitializer)``` has been invoked
 
