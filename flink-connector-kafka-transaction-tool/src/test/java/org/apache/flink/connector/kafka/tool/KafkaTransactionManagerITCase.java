@@ -60,6 +60,7 @@ import org.apache.flink.test.junit5.InjectMiniCluster;
 import org.apache.flink.test.junit5.MiniClusterExtension;
 import org.apache.flink.testutils.junit.SharedObjectsExtension;
 import org.apache.flink.testutils.junit.SharedReference;
+import org.apache.flink.testutils.logging.LoggerAuditingExtension;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.ListTransactionsOptions;
@@ -102,6 +103,7 @@ import static org.apache.flink.connector.kafka.testutils.KafkaUtil.createKafkaCo
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.slf4j.event.Level.ERROR;
 
 @Testcontainers
 class KafkaTransactionManagerITCase {
@@ -110,6 +112,10 @@ class KafkaTransactionManagerITCase {
 
     @Nested
     class AbortAndCommitTests extends KafkaTransactionTestBase {
+
+        @RegisterExtension
+        final LoggerAuditingExtension errorLogger =
+                new LoggerAuditingExtension(KafkaTransactionTool.class, ERROR);
 
         @Test
         void testAbortSucceedsWhenProducerCloseFails() {
@@ -202,16 +208,26 @@ class KafkaTransactionManagerITCase {
             try (KafkaAdminAssert admin = KafkaAdminAssert.assertThat(kafkaContainer)) {
                 admin.transactionStates().doesNotContainKey(transactionalId);
 
-                final KafkaTransactionManager manager = new KafkaTransactionManager();
-                assertThatThrownBy(
-                                () ->
-                                        manager.abortTransaction(
-                                                kafkaContainer.getBootstrapServers(),
-                                                transactionalId))
-                        .isInstanceOf(IllegalArgumentException.class)
-                        .hasMessageContaining("Unknown transactional ID")
-                        .hasMessageContaining(transactionalId);
+                final int exitCode =
+                        KafkaTransactionTool.run(
+                                new String[] {
+                                    "--action",
+                                    "abort",
+                                    "--bootstrap-servers",
+                                    kafkaContainer.getBootstrapServers(),
+                                    "--transactional-id",
+                                    transactionalId
+                                });
 
+                assertThat(exitCode).isEqualTo(2);
+                assertThat(errorLogger.getMessages())
+                        .anySatisfy(
+                                message ->
+                                        assertThat(message)
+                                                .contains(
+                                                        "Unknown transactional ID",
+                                                        transactionalId,
+                                                        "abort was not attempted"));
                 admin.transactionStates().doesNotContainKey(transactionalId);
             }
         }

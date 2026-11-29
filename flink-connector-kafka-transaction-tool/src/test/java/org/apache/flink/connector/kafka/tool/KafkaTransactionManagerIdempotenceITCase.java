@@ -152,15 +152,26 @@ class KafkaTransactionManagerIdempotenceITCase {
             assertThat(committed.producerEpoch())
                     .isEqualTo(original.producerEpoch() + (kafka == KAFKA_V2 ? 1 : 0));
 
-            final KafkaTransactionManager manager = new KafkaTransactionManager();
-            manager.commitTransaction(
-                    kafka.getBootstrapServers(),
-                    transactionalId,
-                    original.producerId(),
-                    (short) original.producerEpoch(),
-                    kafka == KAFKA_V2);
+            final int exitCode =
+                    KafkaTransactionTool.run(
+                            new String[] {
+                                "--action",
+                                "commit",
+                                "--bootstrap-servers",
+                                kafka.getBootstrapServers(),
+                                "--transactional-id",
+                                transactionalId,
+                                "--producer-id",
+                                Long.toString(original.producerId()),
+                                "--epoch",
+                                Integer.toString(original.producerEpoch()),
+                                "--transaction-protocol",
+                                kafka == KAFKA_V2 ? "v2" : "v1"
+                            });
+            assertThat(exitCode).isZero();
 
             if (kafka == KAFKA_V2) {
+                final KafkaTransactionManager manager = new KafkaTransactionManager();
                 // The post-commit epoch belongs to the next transaction.
                 assertThatThrownBy(
                                 () ->
@@ -290,6 +301,23 @@ class KafkaTransactionManagerIdempotenceITCase {
             waitForState(admin, transactionalId, TransactionState.COMPLETE_COMMIT);
             final TransactionDescription committed = describe(admin, transactionalId);
             assertThat(committed.producerId()).isEqualTo(original.producerId());
+
+            assertThat(
+                            KafkaTransactionTool.run(
+                                    new String[] {
+                                        "--action",
+                                        "commit",
+                                        "--bootstrap-servers",
+                                        KAFKA_V2.getBootstrapServers(),
+                                        "--transactional-id",
+                                        transactionalId,
+                                        "--producer-id",
+                                        Long.toString(original.producerId()),
+                                        "--epoch",
+                                        Integer.toString(original.producerEpoch())
+                                    }))
+                    .isZero();
+            assertUnchanged(admin, transactionalId, committed);
 
             assertThatThrownBy(
                             () ->
