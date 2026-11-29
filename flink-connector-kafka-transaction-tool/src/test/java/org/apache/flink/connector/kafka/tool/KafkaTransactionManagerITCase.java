@@ -240,6 +240,18 @@ class KafkaTransactionManagerITCase {
                         .hasMessageContaining("Unknown transactional ID")
                         .hasMessageContaining(transactionalId);
 
+                assertThat(
+                                KafkaTransactionTool.run(
+                                        new String[] {
+                                            "--action",
+                                            "abort",
+                                            "--bootstrap-servers",
+                                            kafkaContainer.getBootstrapServers(),
+                                            "--transactional-id",
+                                            transactionalId
+                                        }))
+                        .isEqualTo(2);
+
                 adminAssert.transactions().extractingIds().doesNotContain(transactionalId);
             }
         }
