@@ -172,6 +172,23 @@ class KafkaTransactionManagerIdempotenceITCase {
                                                 true))
                         .isInstanceOf(IllegalStateException.class)
                         .hasMessageContaining("commit was not attempted");
+                assertThat(
+                                KafkaTransactionTool.run(
+                                        new String[] {
+                                            "--action",
+                                            "commit",
+                                            "--bootstrap-servers",
+                                            kafka.getBootstrapServers(),
+                                            "--transactional-id",
+                                            transactionalId,
+                                            "--producer-id",
+                                            Long.toString(original.producerId()),
+                                            "--epoch",
+                                            Integer.toString(original.producerEpoch()),
+                                            "--transaction-protocol",
+                                            "v2"
+                                        }))
+                        .isZero();
             }
             assertUnchanged(admin, transactionalId, committed);
             assertThat(consumeCommitted(kafka, topic)).containsExactly("committed");
@@ -290,6 +307,23 @@ class KafkaTransactionManagerIdempotenceITCase {
             waitForState(admin, transactionalId, TransactionState.COMPLETE_COMMIT);
             final TransactionDescription committed = describe(admin, transactionalId);
             assertThat(committed.producerId()).isEqualTo(original.producerId());
+
+            assertThat(
+                            KafkaTransactionTool.run(
+                                    new String[] {
+                                        "--action",
+                                        "commit",
+                                        "--bootstrap-servers",
+                                        KAFKA_V2.getBootstrapServers(),
+                                        "--transactional-id",
+                                        transactionalId,
+                                        "--producer-id",
+                                        Long.toString(original.producerId()),
+                                        "--epoch",
+                                        Integer.toString(original.producerEpoch())
+                                    }))
+                    .isZero();
+            assertUnchanged(admin, transactionalId, committed);
 
             assertThatThrownBy(
                             () ->
