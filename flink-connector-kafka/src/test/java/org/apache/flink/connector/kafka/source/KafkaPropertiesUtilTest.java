@@ -22,12 +22,14 @@ import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsIni
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.OffsetResetStrategy;
+import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Properties;
 import java.util.stream.Stream;
 
@@ -85,6 +87,24 @@ class KafkaPropertiesUtilTest {
                                 configuredResetStrategy,
                                 OffsetsInitializer.committedOffsets(initializerResetStrategy)))
                 .isEqualTo(expected);
+    }
+
+    @Test
+    void testDoesNotDetectOpposingStrategiesForInitializersResolvingConcreteOffsets() {
+        TopicPartition tp = new TopicPartition("topic", 0);
+        assertThat(
+                        Stream.of(
+                                OffsetsInitializer.latest(),
+                                OffsetsInitializer.timestamp(0L),
+                                OffsetsInitializer.offsets(Collections.singletonMap(tp, 0L))))
+                .allSatisfy(
+                        initializer ->
+                                assertThat(
+                                                KafkaPropertiesUtil
+                                                        .hasOpposingOffsetResetStrategies(
+                                                                OffsetResetStrategy.LATEST,
+                                                                initializer))
+                                        .isFalse());
     }
 
     private static Stream<Arguments> allOffsetResetStrategyPairs() {
