@@ -98,6 +98,11 @@ class SpecifiedOffsetsInitializer implements OffsetsInitializer, OffsetsInitiali
     }
 
     @Override
+    public boolean resolvesConcreteOffsets() {
+        return true;
+    }
+
+    @Override
     public void validate(Properties kafkaSourceProperties) {
         initialOffsets.forEach(
                 (tp, offset) -> {

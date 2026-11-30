@@ -82,4 +82,9 @@ class TimestampOffsetsInitializer implements OffsetsInitializer {
     public OffsetResetStrategy getAutoOffsetResetStrategy() {
         return OffsetResetStrategy.EARLIEST;
     }
+
+    @Override
+    public boolean resolvesConcreteOffsets() {
+        return true;
+    }
 }

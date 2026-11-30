@@ -78,10 +78,17 @@ public class KafkaPropertiesUtil {
                                                         .collect(Collectors.joining(",")))));
     }
 
-    /** Returns whether the configured strategy opposes a positional initializer strategy. */
+    /**
+     * Returns whether the configured strategy opposes a positional initializer strategy. Never true
+     * for an initializer that {@link OffsetsInitializer#resolvesConcreteOffsets() resolves concrete
+     * offsets}, whose reset strategy does not decide where a split starts.
+     */
     public static boolean hasOpposingOffsetResetStrategies(
             @Nonnull OffsetResetStrategy configuredResetStrategy,
             @Nonnull OffsetsInitializer startingOffsetsInitializer) {
+        if (startingOffsetsInitializer.resolvesConcreteOffsets()) {
+            return false;
+        }
         OffsetResetStrategy initializerResetStrategy =
                 startingOffsetsInitializer.getAutoOffsetResetStrategy();
         return isPositionalResetStrategy(configuredResetStrategy)

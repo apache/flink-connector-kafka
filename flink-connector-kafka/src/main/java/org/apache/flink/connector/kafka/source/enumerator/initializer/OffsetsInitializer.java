@@ -18,6 +18,7 @@
 
 package org.apache.flink.connector.kafka.source.enumerator.initializer;
 
+import org.apache.flink.annotation.Internal;
 import org.apache.flink.annotation.PublicEvolving;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.split.KafkaPartitionSplit;
@@ -73,6 +74,20 @@ public interface OffsetsInitializer extends Serializable {
      *     range.
      */
     OffsetResetStrategy getAutoOffsetResetStrategy();
+
+    /**
+     * Returns whether {@link #getPartitionOffsets} resolves concrete offsets, rather than markers
+     * such as earliest or committed that the reader resolves. If so, the {@link
+     * #getAutoOffsetResetStrategy() reset strategy} never decides where a split starts, and an
+     * explicitly configured {@code auto.offset.reset} that differs from it is an independent choice
+     * rather than a conflict.
+     *
+     * @return true if the returned offsets are concrete offsets.
+     */
+    @Internal
+    default boolean resolvesConcreteOffsets() {
+        return false;
+    }
 
     /**
      * An interface that provides necessary information to the {@link OffsetsInitializer} to get the
