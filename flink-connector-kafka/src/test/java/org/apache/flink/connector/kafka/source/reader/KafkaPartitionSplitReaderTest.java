@@ -44,6 +44,8 @@ import org.apache.flink.runtime.metrics.groups.UnregisteredMetricGroups;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.KafkaException;
@@ -292,6 +294,42 @@ public class KafkaPartitionSplitReaderTest {
         // Fetch again and check empty split set is cleared
         recordsWithSplitIds = reader.fetch();
         assertThat(recordsWithSplitIds.finishedSplits()).isEmpty();
+    }
+
+    @Test
+    void testIllegalStateExceptionFromPollIsRethrownWhenPartitionsAreAssigned() throws Exception {
+        final IllegalStateException pollFailure =
+                new IllegalStateException("Unexpected error code 7 while fetching at offset 0");
+        final KafkaPartitionSplitReader reader = createReaderWithFailingPoll(pollFailure);
+        try {
+            assignSplit(reader, new KafkaPartitionSplit(new TopicPartition(TOPIC1, 0), 0L));
+
+            // The consumer has an assigned partition, so this is not the "no partition" case.
+            // Continuing would hide the failure and may skip records that the consumer has
+            // already moved its position past.
+            assertThatThrownBy(reader::fetch).isSameAs(pollFailure);
+        } finally {
+            reader.close();
+        }
+    }
+
+    @Test
+    void testIllegalStateExceptionFromPollIsIgnoredWhenNoPartitionIsAssigned() throws Exception {
+        final KafkaPartitionSplitReader reader = createReader();
+        try {
+            // The only split is empty, so it is unassigned again and the consumer has no
+            // partition left. KafkaConsumer#poll throws an IllegalStateException in this state.
+            final KafkaPartitionSplit emptySplit =
+                    new KafkaPartitionSplit(new TopicPartition(TOPIC1, 0), 0L, 0L);
+            assignSplit(reader, emptySplit);
+            assertThat(reader.consumer().assignment()).isEmpty();
+
+            final RecordsWithSplitIds<ConsumerRecord<byte[], byte[]>> records = reader.fetch();
+            assertThat(records.finishedSplits()).containsExactly(emptySplit.splitId());
+            assertThat(records.nextSplit()).isNull();
+        } finally {
+            reader.close();
+        }
     }
 
     @Test
@@ -807,6 +845,27 @@ public class KafkaPartitionSplitReaderTest {
                 new TestingReaderContext(new Configuration(), sourceReaderMetricGroup),
                 kafkaSourceReaderMetrics,
                 rackId);
+    }
+
+    /** Creates a reader whose consumer fails every {@code poll} with the given exception. */
+    private static KafkaPartitionSplitReader createReaderWithFailingPoll(
+            IllegalStateException pollFailure) {
+        final SourceReaderMetricGroup metricGroup =
+                UnregisteredMetricsGroup.createSourceReaderMetricGroup();
+        return new KafkaPartitionSplitReader(
+                KafkaSourceTestEnv.getConsumerProperties(ByteArrayDeserializer.class),
+                new TestingReaderContext(new Configuration(), metricGroup),
+                new KafkaSourceReaderMetrics(metricGroup)) {
+            @Override
+            KafkaConsumer<byte[], byte[]> createConsumer(Properties consumerProps) {
+                return new KafkaConsumer<byte[], byte[]>(consumerProps) {
+                    @Override
+                    public ConsumerRecords<byte[], byte[]> poll(Duration timeout) {
+                        throw pollFailure;
+                    }
+                };
+            }
+        };
     }
 
     private KafkaPartitionSplitReader createReaderForCommits() {
