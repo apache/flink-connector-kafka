@@ -76,6 +76,8 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.IntegerDeserializer;
 import org.junit.jupiter.api.AfterAll;
@@ -101,6 +103,7 @@ import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -328,6 +331,72 @@ class DynamicKafkaSourceITTest {
             assertThat(results)
                     .containsExactlyInAnyOrderElementsOf(
                             IntStream.range(0, NUM_PARTITIONS * NUM_RECORDS_PER_SPLIT)
+                                    .boxed()
+                                    .collect(Collectors.toList()));
+        }
+
+        /**
+         * A {@code by_duration} reset in the cluster properties reaches the enumerator and the
+         * reader: a new group under the committed-offsets initializer starts at now minus the
+         * duration, so the records older than that are skipped.
+         */
+        @Test
+        void testByDurationResetFromClusterProperties() throws Throwable {
+            final String topic = "DynamicKafkaSourceITTest-by-duration-" + UUID.randomUUID();
+            DynamicKafkaSourceTestHelper.createTopic(0, topic, 1);
+            final long twoHoursAgo = System.currentTimeMillis() - Duration.ofHours(2).toMillis();
+            final List<ProducerRecord<String, Integer>> records = new ArrayList<>();
+            for (int i = 0; i < NUM_RECORDS_PER_SPLIT; i++) {
+                records.add(new ProducerRecord<>(topic, 0, twoHoursAgo, null, i));
+            }
+            for (int i = NUM_RECORDS_PER_SPLIT; i < 2 * NUM_RECORDS_PER_SPLIT; i++) {
+                records.add(new ProducerRecord<>(topic, 0, null, i));
+            }
+            DynamicKafkaSourceTestHelper.produceToKafka(0, records);
+
+            StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+            env.setParallelism(1);
+
+            Properties properties = new Properties();
+            properties.setProperty(KafkaSourceOptions.PARTITION_DISCOVERY_INTERVAL_MS.key(), "0");
+            properties.setProperty(
+                    DynamicKafkaSourceOptions.STREAM_METADATA_DISCOVERY_INTERVAL_MS.key(), "0");
+            properties.setProperty(CommonClientConfigs.GROUP_ID_CONFIG, topic);
+
+            Properties clusterProperties = new Properties();
+            clusterProperties.putAll(kafkaClusterTestEnvMetadata0.getStandardProperties());
+            clusterProperties.setProperty(CommonClientConfigs.GROUP_ID_CONFIG, topic);
+            clusterProperties.setProperty(
+                    ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "by_duration:PT1H");
+            KafkaMetadataService kafkaMetadataService =
+                    new SingleClusterTopicMetadataService(
+                            kafkaClusterTestEnvMetadata0.getKafkaClusterId(), clusterProperties);
+
+            DynamicKafkaSource<Integer> dynamicKafkaSource =
+                    DynamicKafkaSource.<Integer>builder()
+                            .setStreamIds(Collections.singleton(topic))
+                            .setKafkaMetadataService(kafkaMetadataService)
+                            .setDeserializer(
+                                    KafkaRecordDeserializationSchema.valueOnly(
+                                            IntegerDeserializer.class))
+                            .setStartingOffsets(OffsetsInitializer.committedOffsets())
+                            .setBounded(OffsetsInitializer.latest())
+                            .setProperties(properties)
+                            .build();
+
+            List<Integer> results = new ArrayList<>();
+            try (CloseableIterator<Integer> iterator =
+                    env.fromSource(
+                                    dynamicKafkaSource,
+                                    WatermarkStrategy.noWatermarks(),
+                                    "dynamic-kafka-src")
+                            .executeAndCollect()) {
+                iterator.forEachRemaining(results::add);
+            }
+
+            assertThat(results)
+                    .containsExactlyElementsOf(
+                            IntStream.range(NUM_RECORDS_PER_SPLIT, 2 * NUM_RECORDS_PER_SPLIT)
                                     .boxed()
                                     .collect(Collectors.toList()));
         }
