@@ -113,8 +113,6 @@ class ExactlyOnceKafkaWriter<IN> extends KafkaWriter<IN> {
     /**
      * Constructor creating a kafka writer.
      *
-     * <p>The {@link KafkaRecordSerializationSchema} is opened in {@link #initialize()}, not here.
-     *
      * @param deliveryGuarantee the Sink's delivery guarantee
      * @param kafkaProducerConfig the properties to configure the {@link FlinkKafkaInternalProducer}
      * @param transactionalIdPrefix used to create the transactionalIds
