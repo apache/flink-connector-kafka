@@ -20,6 +20,7 @@ package org.apache.flink.connector.kafka.source.metrics;
 
 import org.apache.flink.metrics.Counter;
 import org.apache.flink.metrics.Gauge;
+import org.apache.flink.metrics.groups.UnregisteredMetricsGroup;
 import org.apache.flink.metrics.testutils.MetricListener;
 import org.apache.flink.runtime.metrics.groups.InternalSourceReaderMetricGroup;
 
@@ -27,10 +28,14 @@ import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.apache.flink.connector.kafka.source.metrics.KafkaSourceReaderMetrics.PARTITION_GROUP;
 import static org.apache.flink.connector.kafka.source.metrics.KafkaSourceReaderMetrics.TOPIC_GROUP;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Unit test for {@link KafkaSourceReaderMetrics}. */
@@ -125,6 +130,47 @@ class KafkaSourceReaderMetricsTest {
                         KafkaSourceReaderMetrics.COMMITS_FAILED_METRIC_COUNTER);
         assertThat(commitsFailedCounter).isPresent();
         assertThat(commitsFailedCounter.get().getCount()).isEqualTo(1L);
+    }
+
+    /**
+     * The split fetcher thread registers the partitions of new splits while the task thread records
+     * the offset of each record that it emits from an earlier fetch.
+     */
+    @Test
+    void testRecordCurrentOffsetWhileRegisteringTopicPartitions() throws Exception {
+        final ExecutorService fetcherExecutor = Executors.newSingleThreadExecutor();
+        try {
+            for (int attempt = 0; attempt < 50; attempt++) {
+                final KafkaSourceReaderMetrics kafkaSourceReaderMetrics =
+                        new KafkaSourceReaderMetrics(
+                                UnregisteredMetricsGroup.createSourceReaderMetricGroup());
+                kafkaSourceReaderMetrics.registerTopicPartition(FOO_0);
+
+                final Future<?> registration =
+                        fetcherExecutor.submit(
+                                () -> {
+                                    for (int partition = 0; partition < 10_000; partition++) {
+                                        kafkaSourceReaderMetrics.registerTopicPartition(
+                                                new TopicPartition("bar", partition));
+                                    }
+                                });
+
+                // FOO_0 was registered before the other thread started, so recording its offset
+                // must never throw, no matter how the map of tracked partitions grows meanwhile.
+                assertThatCode(
+                                () -> {
+                                    long offset = 0;
+                                    while (!registration.isDone()) {
+                                        kafkaSourceReaderMetrics.recordCurrentOffset(
+                                                FOO_0, offset++);
+                                    }
+                                })
+                        .doesNotThrowAnyException();
+                registration.get();
+            }
+        } finally {
+            fetcherExecutor.shutdownNow();
+        }
     }
 
     // ----------- Assertions --------------
