@@ -56,7 +56,7 @@ public interface KafkaRecordSerializationSchema<T> extends Serializable {
     /**
      * Closes this schema and releases any resources acquired in {@link #open}. It is called when
      * the writer is closed, which includes a writer whose initialization failed, so it may follow a
-     * failed {@link #open}. Calling it on an already closed schema must have no effect.
+     * failed {@link #open}.
      */
     default void close() throws Exception {}
 

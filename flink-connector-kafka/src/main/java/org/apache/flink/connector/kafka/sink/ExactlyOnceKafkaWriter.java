@@ -113,9 +113,7 @@ class ExactlyOnceKafkaWriter<IN> extends KafkaWriter<IN> {
     /**
      * Constructor creating a kafka writer.
      *
-     * <p>It will throw a {@link RuntimeException} if {@link
-     * KafkaRecordSerializationSchema#open(SerializationSchema.InitializationContext,
-     * KafkaRecordSerializationSchema.KafkaSinkContext)} fails.
+     * <p>The {@link KafkaRecordSerializationSchema} is opened in {@link #initialize()}, not here.
      *
      * @param deliveryGuarantee the Sink's delivery guarantee
      * @param kafkaProducerConfig the properties to configure the {@link FlinkKafkaInternalProducer}
@@ -182,6 +180,14 @@ class ExactlyOnceKafkaWriter<IN> extends KafkaWriter<IN> {
                         producerPool);
     }
 
+    /**
+     * Opens the {@link KafkaRecordSerializationSchema}, aborts lingering transactions and starts
+     * the first transaction.
+     *
+     * @throws RuntimeException if {@link
+     *     KafkaRecordSerializationSchema#open(SerializationSchema.InitializationContext,
+     *     KafkaRecordSerializationSchema.KafkaSinkContext)} fails
+     */
     @Override
     public void initialize() {
         // Workaround for FLINK-37612: ensure that we are not leaking producers
@@ -279,7 +285,7 @@ class ExactlyOnceKafkaWriter<IN> extends KafkaWriter<IN> {
         // Note that this may leave the transaction open if an error happens in streaming between
         // #prepareCommit and #snapshotState. However, aborting here is best effort anyways and
         // recovery will cleanup the transaction.
-        if (currentProducer.hasRecordsInTransaction()) {
+        if (currentProducer != null && currentProducer.hasRecordsInTransaction()) {
             try {
                 currentProducer.abortTransaction();
             } catch (ProducerFencedException e) {

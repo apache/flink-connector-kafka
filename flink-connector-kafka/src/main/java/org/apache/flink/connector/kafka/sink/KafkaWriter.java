@@ -102,9 +102,7 @@ class KafkaWriter<IN>
     /**
      * Constructor creating a kafka writer.
      *
-     * <p>It will throw a {@link RuntimeException} if {@link
-     * KafkaRecordSerializationSchema#open(SerializationSchema.InitializationContext,
-     * KafkaRecordSerializationSchema.KafkaSinkContext)} fails.
+     * <p>The {@link KafkaRecordSerializationSchema} is opened in {@link #initialize()}, not here.
      *
      * @param deliveryGuarantee the Sink's delivery guarantee
      * @param kafkaProducerConfig the properties to configure the {@link FlinkKafkaInternalProducer}
@@ -156,6 +154,13 @@ class KafkaWriter<IN>
         }
     }
 
+    /**
+     * Opens the {@link KafkaRecordSerializationSchema} and creates the producer.
+     *
+     * @throws RuntimeException if {@link
+     *     KafkaRecordSerializationSchema#open(SerializationSchema.InitializationContext,
+     *     KafkaRecordSerializationSchema.KafkaSinkContext)} fails
+     */
     public void initialize() {
         // Workaround for FLINK-37612: ensure that we are not leaking producers
         try {
@@ -210,10 +215,13 @@ class KafkaWriter<IN>
         Exception failure = null;
         try {
             closeAll(currentProducer, recordSerializer::close);
-            checkState(
-                    currentProducer.isClosed(),
-                    "Could not close current producer " + currentProducer);
-            currentProducer = null;
+            // The producer is null if initialization failed before it was created.
+            if (currentProducer != null) {
+                checkState(
+                        currentProducer.isClosed(),
+                        "Could not close current producer " + currentProducer);
+                currentProducer = null;
+            }
         } catch (Exception e) {
             failure = e;
         }
