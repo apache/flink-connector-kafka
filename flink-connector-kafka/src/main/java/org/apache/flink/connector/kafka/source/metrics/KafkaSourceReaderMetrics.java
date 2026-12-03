@@ -37,7 +37,6 @@ import org.slf4j.LoggerFactory;
 
 import javax.annotation.Nullable;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -95,8 +94,10 @@ public class KafkaSourceReaderMetrics {
     private final Counter commitsSucceeded;
     private final Counter commitsFailed;
 
-    // Map for tracking current consuming / committing offsets
-    private final Map<TopicPartition, Offset> offsets = new HashMap<>();
+    // Map for tracking current consuming / committing offsets. It is concurrent because the split
+    // fetcher thread registers partitions and records committed offsets, the task thread records
+    // the current offset of every emitted record, and metric reporters read the gauges.
+    private final ConcurrentMap<TopicPartition, Offset> offsets = new ConcurrentHashMap<>();
 
     // Map for tracking records lag of topic partitions
     @Nullable private ConcurrentMap<TopicPartition, Metric> recordsLagMetrics;
@@ -155,8 +156,7 @@ public class KafkaSourceReaderMetrics {
      * @param offset Current consuming offset
      */
     public void recordCurrentOffset(TopicPartition tp, long offset) {
-        checkTopicPartitionTracked(tp);
-        offsets.get(tp).currentOffset = offset;
+        getTrackedOffset(tp).currentOffset = offset;
     }
 
     /**
@@ -166,8 +166,7 @@ public class KafkaSourceReaderMetrics {
      * @param offset Committing offset
      */
     public void recordCommittedOffset(TopicPartition tp, long offset) {
-        checkTopicPartitionTracked(tp);
-        offsets.get(tp).committedOffset = offset;
+        getTrackedOffset(tp).committedOffset = offset;
     }
 
     /** Mark a successful commit. */
@@ -281,11 +280,13 @@ public class KafkaSourceReaderMetrics {
                                 .committedOffset);
     }
 
-    private void checkTopicPartitionTracked(TopicPartition tp) {
-        if (!offsets.containsKey(tp)) {
+    private Offset getTrackedOffset(TopicPartition tp) {
+        final Offset offset = offsets.get(tp);
+        if (offset == null) {
             throw new IllegalArgumentException(
                     String.format("TopicPartition %s is not tracked", tp));
         }
+        return offset;
     }
 
     private @Nullable Metric getRecordsLagMetric(
