@@ -143,6 +143,15 @@ public enum TransactionAbortStrategyImpl {
             TransactionAborter transactionAborter = context.getTransactionAborter();
             for (String name : openTransactionsForSubtask) {
                 if (context.getPrecommittedTransactionalIds().contains(name)) {
+                    if (context.isPrecommittedTransactionSuperseded(name)) {
+                        // The broker reported a later transaction under this id than the one the
+                        // committer is about to commit, so that commit cannot succeed. Abort the
+                        // reported transaction so that it does not pin the last stable offset
+                        // until the transaction timeout, but keep the id reserved until the
+                        // producer pool releases it.
+                        context.abortSupersededPrecommittedTransaction(name);
+                        continue;
+                    }
                     LOG.debug(
                             "Skipping transaction {} because it's in the list of transactions to be committed",
                             name);
@@ -205,6 +214,22 @@ public enum TransactionAbortStrategyImpl {
          * the committer state.
          */
         Set<String> getPrecommittedTransactionalIds();
+
+        /**
+         * Returns whether the broker reported a later, still ongoing transaction under the given
+         * transactional id than the precommitted one, opened after the id was reused under a newer
+         * producer epoch or a different producer id. The precommitted transaction is then already
+         * committed or aborted, and the committer cannot commit it again. Returns {@code false}
+         * when the state did not record the epoch, so that older state keeps the previous behavior.
+         */
+        boolean isPrecommittedTransactionSuperseded(String transactionalId);
+
+        /**
+         * Aborts the broker-side transaction reported under a superseded precommitted transactional
+         * id, without releasing the id; it stays reserved until the producer pool releases it, see
+         * {@link ProducerPool#abortRestoredTransaction(String)}.
+         */
+        void abortSupersededPrecommittedTransaction(String transactionalId);
 
         long getStartCheckpointId();
 
