@@ -320,7 +320,7 @@ Kafka source 会在不同的[范围 (Scope)]({{< ref "docs/ops/metrics" >}}/#sco
   </thead>
   <tbody>
     <tr>
-        <th rowspan="8">算子</th>
+        <th rowspan="9">算子</th>
         <td>currentEmitEventTimeLag</td>
         <td>n/a</td>
         <td>数据的事件时间与数据离开 Source 时的间隔¹：<code>currentEmitEventTimeLag = EmitTime - EventTime</code></td>
@@ -367,6 +367,12 @@ Kafka source 会在不同的[范围 (Scope)]({{< ref "docs/ops/metrics" >}}/#sco
       <td>KafkaSourceReader.currentOffsets</td>
       <td>topic, partition</td>
       <td>每个 partition 当前读取的位点。各个 partition 的指标可以通过指定 topic 名称和 partition ID 获取。</td>
+      <td>Gauge</td>
+    </tr>
+    <tr>
+      <td>KafkaSourceReader.recordsLag</td>
+      <td>topic, partition</td>
+      <td>每个 partition 当前读取位点之后的数据数量，即该 partition 在 <code>pendingRecords</code> 中所占的部分，因此同一个 reader 的各 partition 指标之和等于 <code>pendingRecords</code>。在 reader 从该 partition 拉取到数据之前，以及 reader 不再读取该 partition 之后，该指标为 0。</td>
       <td>Gauge</td>
     </tr>
   </tbody>
