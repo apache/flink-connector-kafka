@@ -340,17 +340,19 @@ public class FlinkKafkaInternalProducer<K, V> extends KafkaProducer<K, V> {
     }
 
     /**
-     * Resumes a transaction for a single commit with the selected protocol. Close this producer
-     * after the commit. The cluster's current feature level cannot identify an older transaction's
-     * original protocol.
+     * Resumes a transaction for one commit using the caller's choice of V1 or V2. The cluster may
+     * have enabled V2 since the original transaction began. Automatic transaction protocol updates
+     * stay disabled for this producer, so close it after the commit.
      */
     public void resumeTransaction(long producerId, short epoch, boolean useTransactionV2) {
         resumeTransaction(producerId, epoch);
         final Object transactionManager = getTransactionManager();
         synchronized (transactionManager) {
             setField(transactionManager, "isTransactionV2Enabled", useTransactionV2);
-            // Kafka checks for a feature upgrade when building EndTxn. A V1-to-V2 upgrade
-            // also queues InitProducerId for the next transaction and would fence a V1 retry.
+            // After building EndTxn, the Kafka producer checks transaction.version for its next
+            // transaction. Long.MAX_VALUE makes this producer skip that check.
+            // Otherwise a V1-to-V2 upgrade can queue InitProducerId, advance the producer epoch,
+            // and fence a V1 retry using the epoch from the checkpoint.
             setField(transactionManager, "latestFinalizedFeaturesEpoch", Long.MAX_VALUE);
         }
     }
