@@ -115,6 +115,9 @@ public class KafkaPropertiesUtil {
      * neither end. Never true for an initializer that {@link
      * OffsetsInitializer#resolvesConcreteOffsets() resolves concrete offsets}, whose reset strategy
      * does not decide where a split starts.
+     *
+     * <p>{@code configuredOffsetReset} must come from {@link #normalizeAutoOffsetReset(String)}:
+     * any value outside the enum is taken to be a valid {@code by_duration} strategy.
      */
     public static boolean hasOpposingOffsetResetStrategies(
             @Nonnull String configuredOffsetReset,
