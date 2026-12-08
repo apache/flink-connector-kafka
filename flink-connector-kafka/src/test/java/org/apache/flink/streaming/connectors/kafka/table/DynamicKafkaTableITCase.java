@@ -22,7 +22,6 @@ import org.apache.flink.connector.kafka.dynamic.metadata.ClusterMetadata;
 import org.apache.flink.connector.kafka.dynamic.metadata.KafkaMetadataService;
 import org.apache.flink.connector.kafka.dynamic.metadata.KafkaStream;
 import org.apache.flink.table.api.Table;
-import org.apache.flink.table.api.config.TableConfigOptions;
 import org.apache.flink.table.utils.TableTestMatchers;
 import org.apache.flink.types.Row;
 import org.apache.flink.util.function.RunnableWithException;
@@ -195,7 +194,6 @@ class DynamicKafkaTableITCase extends KafkaTableTestBase {
     @ParameterizedTest(name = "value.fields-include: {0}")
     @ValueSource(strings = {"ALL", "EXCEPT_KEY"})
     void testValueFormatMetadataWithKeyFields(final String valueFieldsInclude) throws Exception {
-        tEnv.getConfig().set(TableConfigOptions.LOCAL_TIME_ZONE, "UTC");
         final String topic = "dynamic_value_format_metadata_topic_" + UUID.randomUUID();
         createTestTopic(topic, 1, 1);
         final String bootstraps = getBootstrapServers();
