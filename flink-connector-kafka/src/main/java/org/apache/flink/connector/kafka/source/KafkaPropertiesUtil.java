@@ -75,7 +75,7 @@ public class KafkaPropertiesUtil {
      */
     public static String normalizeAutoOffsetReset(@Nonnull String offsetResetConfig) {
         String trimmed = offsetResetConfig.trim();
-        Optional<OffsetResetStrategy> strategy = parseOffsetResetStrategy(offsetResetConfig);
+        Optional<OffsetResetStrategy> strategy = parseOffsetResetStrategy(trimmed);
         if (strategy.isPresent()) {
             return strategy.get().name().toLowerCase(Locale.ROOT);
         }
