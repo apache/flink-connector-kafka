@@ -63,7 +63,7 @@ class ContainerLogsOnFailure implements TestWatcher {
         if (logged) {
             LOG.warn(
                     "{} failed; container output was logged at the first failure of this class",
-                    context.getDisplayName());
+                    testName(context));
             return;
         }
         logged = true;
@@ -76,20 +76,25 @@ class ContainerLogsOnFailure implements TestWatcher {
         for (GenericContainer<?> container : externalContainers) {
             containers.put(container.getDockerImageName(), container);
         }
-        containers.forEach((name, container) -> logContainer(context, name, container));
+        final String testName = testName(context);
+        containers.forEach((name, container) -> logContainer(testName, name, container));
     }
 
-    private static void logContainer(
-            ExtensionContext context, String name, GenericContainer<?> container) {
+    /** The display name of a test template invocation names its parameters, not the method. */
+    private static String testName(ExtensionContext context) {
+        return context.getRequiredTestMethod().getName() + " " + context.getDisplayName();
+    }
+
+    private static void logContainer(String testName, String name, GenericContainer<?> container) {
         // an exited container still has its output, and a crashed one is where it matters most
         if (container == null) {
-            LOG.warn("{}: container {} does not exist", context.getDisplayName(), name);
+            LOG.warn("{}: container {} does not exist", testName, name);
             return;
         }
         try {
             LOG.warn(
                     "{}: output of container {}\n{}",
-                    context.getDisplayName(),
+                    testName,
                     name,
                     tail(container.getLogs(), MAX_LINES_PER_CONTAINER));
         } catch (Exception e) {
