@@ -1116,7 +1116,6 @@ class KafkaTableITCase extends KafkaTableTestBase {
     @ParameterizedTest(name = "value.fields-include: {0}")
     @ValueSource(strings = {"ALL", "EXCEPT_KEY"})
     void testValueFormatMetadataWithKeyFields(final String valueFieldsInclude) throws Exception {
-        tEnv.getConfig().set(TableConfigOptions.LOCAL_TIME_ZONE, "UTC");
         final String topic = "value_format_metadata_topic_" + UUID.randomUUID();
         createTestTopic(topic, 1, 1);
         final String bootstraps = getBootstrapServers();
