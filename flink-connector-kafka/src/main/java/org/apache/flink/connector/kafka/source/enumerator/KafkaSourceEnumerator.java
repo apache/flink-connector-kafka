@@ -330,8 +330,24 @@ public class KafkaSourceEnumerator
             LOG.debug("Partition discovery is disabled.");
             noMoreNewPartitionSplits = true;
         }
+        // Discovery can run again before an earlier initialization completes. A late result must
+        // not assign a partition that is already assigned or pending.
+        Set<TopicPartition> knownPartitions = new HashSet<>(assignedPartitions);
+        pendingPartitionSplitAssignment
+                .values()
+                .forEach(splits -> splits.forEach(s -> knownPartitions.add(s.getTopicPartition())));
+        List<KafkaPartitionSplit> newPartitionSplits = new ArrayList<>();
+        for (KafkaPartitionSplit split : partitionSplitChange.newPartitionSplits) {
+            if (!knownPartitions.add(split.getTopicPartition())) {
+                LOG.debug(
+                        "Ignoring stale initialization for known partition {}",
+                        split.getTopicPartition());
+                continue;
+            }
+            newPartitionSplits.add(split);
+        }
         // TODO: Handle removed partitions.
-        addPartitionSplitChangeToPendingAssignments(partitionSplitChange.newPartitionSplits);
+        addPartitionSplitChangeToPendingAssignments(newPartitionSplits);
         assignPendingPartitionSplits(context.registeredReaders().keySet());
     }
 
