@@ -25,6 +25,8 @@ import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.kafka.sink.KafkaPartitioner;
+import org.apache.flink.connector.kafka.source.KafkaPropertiesUtil;
+import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.streaming.connectors.kafka.config.BoundedMode;
 import org.apache.flink.streaming.connectors.kafka.config.StartupMode;
 import org.apache.flink.streaming.connectors.kafka.partitioner.FlinkFixedPartitioner;
@@ -51,12 +53,10 @@ import org.apache.kafka.common.TopicPartition;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.DELIVERY_GUARANTEE;
@@ -124,27 +124,26 @@ class KafkaConnectorOptionsUtil {
         if (resetStrategy == null) {
             return;
         }
-        String normalizedResetStrategy = resetStrategy.toLowerCase(Locale.ROOT);
+        properties.setProperty(
+                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
+                KafkaPropertiesUtil.normalizeAutoOffsetReset(resetStrategy));
+    }
 
-        boolean valid =
-                Arrays.stream(OffsetResetStrategy.values())
-                        .anyMatch(
-                                strategy ->
-                                        strategy.name()
-                                                .toLowerCase(Locale.ROOT)
-                                                .equals(normalizedResetStrategy));
-        if (!valid) {
-            throw new IllegalArgumentException(
-                    String.format(
-                            "%s can not be set to %s. Valid values: [%s]",
-                            ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
-                            resetStrategy,
-                            Arrays.stream(OffsetResetStrategy.values())
-                                    .map(Enum::name)
-                                    .map(value -> value.toLowerCase(Locale.ROOT))
-                                    .collect(Collectors.joining(","))));
-        }
-        properties.setProperty(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, normalizedResetStrategy);
+    /**
+     * Returns the initializer that starts from the committed offsets and falls back to the
+     * configured {@code auto.offset.reset}, or to {@code none} when it is not set. The properties
+     * must have passed {@link #validateAndNormalizeAutoOffsetResetStrategy(Properties)}. A strategy
+     * the enum cannot represent, such as {@code by_duration}, stays in the properties and is
+     * applied by the consumer; the initializer then only marks the committed offsets as the
+     * starting position.
+     */
+    static OffsetsInitializer committedOffsetsInitializer(Properties properties) {
+        return KafkaPropertiesUtil.parseOffsetResetStrategy(
+                        properties.getProperty(
+                                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
+                                OffsetResetStrategy.NONE.name()))
+                .map(OffsetsInitializer::committedOffsets)
+                .orElseGet(OffsetsInitializer::committedOffsets);
     }
 
     public static void validateTopic(ReadableConfig tableOptions) {
