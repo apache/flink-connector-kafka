@@ -101,6 +101,7 @@ import javax.annotation.Nullable;
 
 import java.io.File;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -123,6 +124,7 @@ import static org.apache.flink.configuration.StateRecoveryOptions.SAVEPOINT_PATH
 import static org.apache.flink.connector.kafka.testutils.KafkaUtil.checkProducerLeak;
 import static org.apache.flink.connector.kafka.testutils.KafkaUtil.createKafkaContainer;
 import static org.apache.flink.connector.kafka.testutils.KafkaUtil.createNewTopicAndWaitForPartitionAssignment;
+import static org.apache.flink.core.testutils.CommonTestUtils.waitUtil;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -263,6 +265,12 @@ class KafkaSinkITCase {
                         .build());
         env.execute();
 
+        // The broker writes the commit marker after it has acknowledged the commit, so the records
+        // can still be invisible to a read_committed consumer when the job has finished.
+        waitUtil(
+                () -> drainAllRecordsFromTopic(topic, true).size() >= count,
+                Duration.ofMinutes(1),
+                "The committed records did not become visible");
         final List<Long> collectedRecords =
                 deserializeValues(drainAllRecordsFromTopic(topic, true));
         assertThat(collectedRecords).hasSize(count);
