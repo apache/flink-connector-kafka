@@ -50,6 +50,7 @@ import org.apache.flink.runtime.state.FunctionInitializationContext;
 import org.apache.flink.runtime.state.FunctionSnapshotContext;
 import org.apache.flink.runtime.testutils.MiniClusterResourceConfiguration;
 import org.apache.flink.streaming.api.checkpoint.CheckpointedFunction;
+import org.apache.flink.streaming.api.datastream.DataStream;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.test.junit5.InjectMiniCluster;
 import org.apache.flink.test.junit5.MiniClusterExtension;
@@ -90,23 +91,28 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.apache.flink.configuration.StateRecoveryOptions.SAVEPOINT_PATH;
+import static org.apache.flink.util.Preconditions.checkState;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Exercises transactional id reuse across checkpoint recovery with a real sink pipeline.
  *
- * <p>C1 completes and commits its transaction. C2's asynchronous snapshot is blocked rather than
- * failed so processing can continue through C3, which precommits a transaction reusing C1's
- * transactional id, while C1 remains the latest completed checkpoint. The job is then cancelled and
- * restored from C1 with the same transactional id prefix and operator identities.
+ * <p>C1 completes and commits its transactions. C2's asynchronous snapshot is blocked rather than
+ * failed so processing can continue through C3, which precommits transactions reusing C1's
+ * transactional ids, while C1 remains the latest completed checkpoint. The job is then cancelled
+ * and restored from C1 at parallelism 1 with the same operator identities, in three variants: with
+ * the same transactional id prefix, with a new prefix, and after a downscale from parallelism 2.
  *
  * <p>This exercises the recovery fencing scenario handled by {@link KafkaCommitter#commit}. The
  * restored job must replay the uncheckpointed records and successfully commit new transactions
  * without losing or duplicating records. The first checkpoint after restoration must make the
- * replayed record visible to {@code read_committed} consumers; an abandoned transaction under the
- * reused transactional id must not block that output.
+ * replayed records visible to {@code read_committed} consumers; an abandoned transaction under a
+ * reused transactional id must not block that output. After a prefix change or a downscale, no
+ * restored writer takes over some of C3's transactional ids, so only the abort at recovery ends
+ * those transactions.
  */
 @Testcontainers
 class KafkaSinkRecoveryITCase {
@@ -138,8 +144,45 @@ class KafkaSinkRecoveryITCase {
     void recoversPooledTransactionsWithoutLosingNewRecords(
             @TempDir Path checkpointDirectory, @InjectMiniCluster MiniCluster miniCluster)
             throws Exception {
-        final String topic = "pooling-recovery-" + UUID.randomUUID();
         final String transactionalIdPrefix = "pooling-" + UUID.randomUUID();
+        runPooledRecoveryScenario(
+                checkpointDirectory, miniCluster, 1, transactionalIdPrefix, transactionalIdPrefix);
+    }
+
+    @Test
+    void recoversPooledTransactionsAfterPrefixChangeWithoutBlockingNewRecords(
+            @TempDir Path checkpointDirectory, @InjectMiniCluster MiniCluster miniCluster)
+            throws Exception {
+        runPooledRecoveryScenario(
+                checkpointDirectory,
+                miniCluster,
+                1,
+                "pooling-" + UUID.randomUUID(),
+                "pooling-recovered-" + UUID.randomUUID());
+    }
+
+    @Test
+    void recoversPooledTransactionsAfterDownscaleWithoutBlockingNewRecords(
+            @TempDir Path checkpointDirectory, @InjectMiniCluster MiniCluster miniCluster)
+            throws Exception {
+        final String transactionalIdPrefix = "pooling-" + UUID.randomUUID();
+        runPooledRecoveryScenario(
+                checkpointDirectory, miniCluster, 2, transactionalIdPrefix, transactionalIdPrefix);
+    }
+
+    /**
+     * Runs a recovery scenario where C1 commits, C2 blocks async snapshot, C3 reuses C1's
+     * transactional ids, and the job restores C1 at parallelism 1 (with optional prefix change or
+     * downscaling).
+     */
+    private void runPooledRecoveryScenario(
+            Path checkpointDirectory,
+            MiniCluster miniCluster,
+            int originalParallelism,
+            String originalPrefix,
+            String recoveredPrefix)
+            throws Exception {
+        final String topic = "pooling-recovery-" + UUID.randomUUID();
         final Properties kafkaProperties = kafkaProperties();
         KafkaUtil.createNewTopicAndWaitForPartitionAssignment(topic, 1, 1, kafkaProperties);
         cleanupActions.add(
@@ -156,75 +199,123 @@ class KafkaSinkRecoveryITCase {
         final SharedReference<PipelineControls> recoveredControls =
                 sharedObjects.add(PipelineControls.withoutSnapshotBlocking());
         final JobClient original =
-                startJob(topic, transactionalIdPrefix, checkpointDirectory, originalControls, null);
-        emit(originalControls, 0L);
+                startJob(
+                        topic,
+                        originalPrefix,
+                        checkpointDirectory,
+                        originalControls,
+                        null,
+                        originalParallelism);
+
+        long nextValue = 0L;
+        final List<Long> expectedAfterC1 = new ArrayList<>();
+        for (int i = 0; i < originalParallelism; i++) {
+            emit(originalControls, nextValue);
+            expectedAfterC1.add(nextValue++);
+        }
         final String checkpointOnePath =
                 miniCluster
                         .triggerCheckpoint(original.getJobID())
                         .get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         final long checkpointOneId =
-                awaitCheckpointId(originalControls.get().snapshottedCheckpoints);
-        awaitCommittedRecords(topic, List.of(0L));
+                awaitCheckpointId(
+                        originalControls.get().snapshottedCheckpoints, originalParallelism);
+        final boolean strictOrder = originalParallelism == 1;
+        awaitCommittedRecords(topic, expectedAfterC1, strictOrder);
 
-        // C1's completed transaction is returned to the pool at C2.
-        emit(originalControls, 1L);
+        // C1's completed transactions are returned to the pool at C2 via the chained committer.
+        for (int i = 0; i < originalParallelism; i++) {
+            emit(originalControls, nextValue++);
+        }
         final CompletableFuture<String> checkpointTwo =
                 miniCluster.triggerCheckpoint(original.getJobID());
-        final long checkpointTwoId = awaitCheckpointId(originalControls.get().blockedCheckpoints);
+        final long checkpointTwoId =
+                awaitCheckpointId(originalControls.get().blockedCheckpoints, originalParallelism);
         assertThat(checkpointTwoId).isGreaterThan(checkpointOneId);
-        assertThat(awaitCheckpointId(originalControls.get().snapshottedCheckpoints))
+        assertThat(
+                        awaitCheckpointId(
+                                originalControls.get().snapshottedCheckpoints, originalParallelism))
                 .isEqualTo(checkpointTwoId);
         assertThat(checkpointTwo).isNotDone();
 
-        // C3 precommits the transaction reusing C1's transactional id.
-        emit(originalControls, 2L);
+        // C3 precommits transactions reusing C1's transactional ids.
+        for (int i = 0; i < originalParallelism; i++) {
+            emit(originalControls, nextValue++);
+        }
         final CompletableFuture<String> checkpointThree =
                 miniCluster.triggerCheckpoint(original.getJobID());
         final long checkpointThreeId =
-                awaitCheckpointId(originalControls.get().snapshottedCheckpoints);
-        // C2 can occupy the only async snapshot worker. The next record proves that C3
-        // finished its entire synchronous phase, including the sink precommit.
-        emit(originalControls, 3L);
+                awaitCheckpointId(
+                        originalControls.get().snapshottedCheckpoints, originalParallelism);
+        // C2 can occupy the only async snapshot worker. The next records prove that C3
+        // finished its entire synchronous phase, including the sink precommit on all subtasks.
+        for (int i = 0; i < originalParallelism; i++) {
+            emit(originalControls, nextValue++);
+        }
         assertThat(checkpointThreeId).isGreaterThan(checkpointTwoId);
         assertThat(checkpointTwo).isNotDone();
         assertThat(checkpointThree).isNotDone();
 
+        final List<String> expectedReusedIds =
+                IntStream.range(0, originalParallelism)
+                        .mapToObj(
+                                subtask ->
+                                        TransactionalIdFactory.buildTransactionalId(
+                                                originalPrefix, subtask, 0))
+                        .collect(Collectors.toList());
         try (AdminClient admin = AdminClient.create(kafkaProperties)) {
             assertThat(AdminUtils.getOpenTransactionsForTopics(admin, Collections.singleton(topic)))
                     .extracting(TransactionListing::transactionalId)
-                    .as("C3 reused C1's transactional id before recovery")
-                    .contains(
-                            TransactionalIdFactory.buildTransactionalId(
-                                    transactionalIdPrefix, 0, 0));
+                    .as("C3 reused C1's transactional ids before recovery")
+                    .containsAll(expectedReusedIds);
         }
 
         cancelAndWait(original, originalControls.get());
         assertThat(checkpointTwo).failsWithin(Duration.ofSeconds(TIMEOUT_SECONDS));
         assertThat(checkpointThree).failsWithin(Duration.ofSeconds(TIMEOUT_SECONDS));
 
-        // Restore exactly C1, preserving both the sink prefix and operator identities.
+        // Restore C1 at parallelism 1, preserving operator identities across prefix change or
+        // downscaling.
         final JobClient recovered =
                 startJob(
                         topic,
-                        transactionalIdPrefix,
+                        recoveredPrefix,
                         checkpointDirectory,
                         recoveredControls,
-                        checkpointOnePath);
-        emit(recoveredControls, 1L);
+                        checkpointOnePath,
+                        1);
+        long recoveredNextValue = originalParallelism;
+        final List<Long> expectedAfterRecoveryC1 = new ArrayList<>(expectedAfterC1);
+        for (int i = 0; i < originalParallelism; i++) {
+            emit(recoveredControls, recoveredNextValue);
+            expectedAfterRecoveryC1.add(recoveredNextValue++);
+        }
         miniCluster.triggerCheckpoint(recovered.getJobID()).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        awaitCommittedRecords(topic, List.of(0L, 1L));
+        awaitCommittedRecords(topic, expectedAfterRecoveryC1, strictOrder);
+        try (AdminClient admin = AdminClient.create(kafkaProperties)) {
+            assertThat(AdminUtils.getOpenTransactionsForTopics(admin, Collections.singleton(topic)))
+                    .as("all lingering transactions were aborted on recovery")
+                    .isEmpty();
+        }
 
-        emit(recoveredControls, 2L);
-        emit(recoveredControls, 3L);
+        final List<Long> expectedFinal = new ArrayList<>(expectedAfterRecoveryC1);
+        for (int i = 0; i < 2 * originalParallelism; i++) {
+            emit(recoveredControls, recoveredNextValue);
+            expectedFinal.add(recoveredNextValue++);
+        }
         miniCluster.triggerCheckpoint(recovered.getJobID()).get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        awaitCommittedRecords(topic, List.of(0L, 1L, 2L, 3L));
+        awaitCommittedRecords(topic, expectedFinal, strictOrder);
         cancelAndWait(recovered, recoveredControls.get());
 
         final List<Long> records =
                 KafkaUtil.drainAllRecordsFromTopic(topic, kafkaProperties, true).stream()
                         .map(KafkaSinkRecoveryITCase::decodeRecord)
                         .collect(Collectors.toList());
-        assertThat(records).containsExactly(0L, 1L, 2L, 3L);
+        if (strictOrder) {
+            assertThat(records).containsExactlyElementsOf(expectedFinal);
+        } else {
+            assertThat(records).containsExactlyInAnyOrderElementsOf(expectedFinal);
+        }
     }
 
     private JobClient startJob(
@@ -232,7 +323,8 @@ class KafkaSinkRecoveryITCase {
             String transactionalIdPrefix,
             Path checkpointDirectory,
             SharedReference<PipelineControls> controls,
-            @Nullable String restorePath)
+            @Nullable String restorePath,
+            int sinkParallelism)
             throws Exception {
         final Configuration configuration = new Configuration();
         configuration.set(CoreOptions.DEFAULT_PARALLELISM, 1);
@@ -247,6 +339,9 @@ class KafkaSinkRecoveryITCase {
         }
         final StreamExecutionEnvironment environment =
                 StreamExecutionEnvironment.getExecutionEnvironment(configuration);
+        // Keep operator chaining enabled (chained = true) so KafkaSink's writer and committer
+        // share the same task mailbox: notifyCheckpointComplete(1) runs before snapshotState(2)
+        // and deterministically releases C1's transactional IDs via the backchannel for C3 reuse.
         // Long.MAX_VALUE disables periodic scheduling while allowing manual checkpoints.
         environment.enableCheckpointing(Long.MAX_VALUE);
         environment.getCheckpointConfig().setMaxConcurrentCheckpoints(2);
@@ -260,11 +355,20 @@ class KafkaSinkRecoveryITCase {
                         Long.MAX_VALUE,
                         parallelism -> new PermitRateLimiter(controls),
                         BasicTypeInfo.LONG_TYPE_INFO);
-        environment
-                .fromSource(source, WatermarkStrategy.noWatermarks(), "controlled source")
-                .uid("source")
-                .map(new CheckpointGate(controls))
+        DataStream<Long> stream =
+                environment
+                        .fromSource(source, WatermarkStrategy.noWatermarks(), "controlled source")
+                        .uid("source")
+                        .setParallelism(1);
+        if (sinkParallelism > 1) {
+            stream =
+                    stream.partitionCustom(
+                            (Long value, int numPartitions) -> (int) (value % numPartitions),
+                            value -> value);
+        }
+        stream.map(new CheckpointGate(controls))
                 .uid("checkpoint-gate")
+                .setParallelism(sinkParallelism)
                 .sinkTo(
                         KafkaSink.<Long>builder()
                                 .setBootstrapServers(KAFKA.getBootstrapServers())
@@ -274,10 +378,12 @@ class KafkaSinkRecoveryITCase {
                                 .setRecordSerializer(
                                         KafkaRecordSerializationSchema.builder()
                                                 .setTopic(topic)
-                                                .setValueSerializationSchema(new RecordSerializer())
+                                                .setValueSerializationSchema(
+                                                        new RecordSerializer(controls))
                                                 .build())
                                 .build())
-                .uid("kafka-sink");
+                .uid("kafka-sink")
+                .setParallelism(sinkParallelism);
         final JobClient job = environment.executeAsync("pooled transaction recovery");
         cleanupActions.add(0, () -> cancelAndWait(job, controls.get()));
         return job;
@@ -289,12 +395,28 @@ class KafkaSinkRecoveryITCase {
         assertThat(controls.get().emittedRecords.poll(TIMEOUT_SECONDS, TimeUnit.SECONDS))
                 .as("next record from the checkpointed source")
                 .isEqualTo(expectedValue);
+        assertThat(controls.get().processedRecords.poll(TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                .as("next record reached the checkpoint gate")
+                .isEqualTo(expectedValue);
+        assertThat(controls.get().writtenRecords.poll(TIMEOUT_SECONDS, TimeUnit.SECONDS))
+                .as("next record reached the Kafka writer")
+                .isEqualTo(expectedValue);
     }
 
-    private static long awaitCheckpointId(BlockingQueue<Long> checkpoints)
+    private static long awaitCheckpointId(BlockingQueue<Long> checkpoints, int expectedSubtasks)
             throws InterruptedException {
-        final Long checkpointId = checkpoints.poll(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        assertThat(checkpointId).as("checkpoint reached the test gate").isNotNull();
+        Long checkpointId = null;
+        for (int i = 0; i < expectedSubtasks; i++) {
+            final Long nextCheckpointId = checkpoints.poll(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertThat(nextCheckpointId).as("checkpoint reached the test gate").isNotNull();
+            if (checkpointId == null) {
+                checkpointId = nextCheckpointId;
+            } else {
+                assertThat(nextCheckpointId)
+                        .as("all subtasks reached the same checkpoint")
+                        .isEqualTo(checkpointId);
+            }
+        }
         return checkpointId;
     }
 
@@ -321,7 +443,8 @@ class KafkaSinkRecoveryITCase {
         }
     }
 
-    private static void awaitCommittedRecords(String topic, List<Long> expected) {
+    private static void awaitCommittedRecords(
+            String topic, List<Long> expected, boolean strictOrder) {
         final Properties properties = kafkaProperties();
         properties.put("key.deserializer", ByteArrayDeserializer.class.getName());
         properties.put("value.deserializer", ByteArrayDeserializer.class.getName());
@@ -341,9 +464,15 @@ class KafkaSinkRecoveryITCase {
                 }
             }
         }
-        assertThat(records)
-                .as("visible committed Kafka records")
-                .containsExactlyElementsOf(expected);
+        if (strictOrder) {
+            assertThat(records)
+                    .as("visible committed Kafka records")
+                    .containsExactlyElementsOf(expected);
+        } else {
+            assertThat(records)
+                    .as("visible committed Kafka records")
+                    .containsExactlyInAnyOrderElementsOf(expected);
+        }
     }
 
     private static Properties kafkaProperties() {
@@ -357,8 +486,15 @@ class KafkaSinkRecoveryITCase {
     }
 
     private static final class RecordSerializer implements SerializationSchema<Long> {
+        private final SharedReference<PipelineControls> controls;
+
+        private RecordSerializer(SharedReference<PipelineControls> controls) {
+            this.controls = controls;
+        }
+
         @Override
         public byte[] serialize(Long value) {
+            controls.get().writtenRecords.add(value);
             return ByteBuffer.allocate(Long.BYTES).putLong(value).array();
         }
     }
@@ -371,6 +507,8 @@ class KafkaSinkRecoveryITCase {
         private final boolean blockAfterFirstCheckpoint;
         private final AtomicLong firstCheckpoint = new AtomicLong(-1L);
         private final BlockingQueue<Long> emittedRecords = new LinkedBlockingQueue<>();
+        private final BlockingQueue<Long> processedRecords = new LinkedBlockingQueue<>();
+        private final BlockingQueue<Long> writtenRecords = new LinkedBlockingQueue<>();
         private final BlockingQueue<Long> blockedCheckpoints = new LinkedBlockingQueue<>();
         private final BlockingQueue<Long> snapshottedCheckpoints = new LinkedBlockingQueue<>();
         private final CountDownLatch releaseCheckpointGates = new CountDownLatch(1);
@@ -394,6 +532,7 @@ class KafkaSinkRecoveryITCase {
                 permits--;
                 return CompletableFuture.completedFuture(null);
             }
+            checkState(pendingPermit == null, "Expected single-subtask source");
             pendingPermit = new CompletableFuture<>();
             return pendingPermit;
         }
@@ -436,6 +575,7 @@ class KafkaSinkRecoveryITCase {
 
         @Override
         public Long map(Long value) {
+            controls.get().processedRecords.add(value);
             return value;
         }
 
