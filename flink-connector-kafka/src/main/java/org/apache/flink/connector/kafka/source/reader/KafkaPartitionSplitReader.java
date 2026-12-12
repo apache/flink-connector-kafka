@@ -168,16 +168,15 @@ public class KafkaPartitionSplitReader
         ConsumerRecords<byte[], byte[]> consumerRecords;
         try {
             consumerRecords = consumer.poll(pollTimeout);
-        } catch (WakeupException | IllegalStateException e) {
-            // IllegalStateException will be thrown if the consumer is not assigned any partitions.
-            // This happens if all assigned partitions are invalid or empty (starting offset >=
-            // stopping offset). We just mark empty partitions as finished and return an empty
-            // record container, and this consumer will be closed by SplitFetcherManager.
-            KafkaPartitionSplitRecords recordsBySplits =
-                    new KafkaPartitionSplitRecords(
-                            ConsumerRecords.empty(), kafkaSourceReaderMetrics);
-            markEmptySplitsAsFinished(recordsBySplits);
-            return recordsBySplits;
+        } catch (WakeupException e) {
+            return emptyBatchWithFinishedSplits();
+        } catch (IllegalStateException e) {
+            if (!consumer.assignment().isEmpty()) {
+                // The consumer may have advanced past records that this poll did not return.
+                throw e;
+            }
+            // Empty splits can leave the consumer with no assigned partitions (FLINK-27041).
+            return emptyBatchWithFinishedSplits();
         }
         KafkaPartitionSplitRecords recordsBySplits =
                 new KafkaPartitionSplitRecords(consumerRecords, kafkaSourceReaderMetrics);
@@ -223,6 +222,13 @@ public class KafkaPartitionSplitReader
         // Update numBytesIn
         kafkaSourceReaderMetrics.updateNumBytesInCounter();
 
+        return recordsBySplits;
+    }
+
+    private KafkaPartitionSplitRecords emptyBatchWithFinishedSplits() {
+        final KafkaPartitionSplitRecords recordsBySplits =
+                new KafkaPartitionSplitRecords(ConsumerRecords.empty(), kafkaSourceReaderMetrics);
+        markEmptySplitsAsFinished(recordsBySplits);
         return recordsBySplits;
     }
 
