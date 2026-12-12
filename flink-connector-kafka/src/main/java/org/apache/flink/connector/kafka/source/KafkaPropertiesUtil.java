@@ -23,13 +23,15 @@ import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsIni
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.OffsetResetStrategy;
+import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigException;
 
 import javax.annotation.Nonnull;
 
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Properties;
-import java.util.stream.Collectors;
 
 /** Utility class for modify Kafka properties. */
 @Internal
@@ -43,12 +45,15 @@ public class KafkaPropertiesUtil {
         }
     }
 
-    /** Resolves an explicit cluster or global reset strategy before the initializer default. */
-    public static OffsetResetStrategy resolveAutoOffsetResetStrategy(
+    /**
+     * Resolves an explicit cluster or global {@code auto.offset.reset} before the initializer
+     * default, and returns it in the form {@link #normalizeAutoOffsetReset(String)} produces.
+     */
+    public static String resolveAutoOffsetReset(
             @Nonnull Properties globalProperties,
             @Nonnull Properties clusterProperties,
             @Nonnull OffsetsInitializer startingOffsetsInitializer) {
-        return getResetStrategy(
+        return normalizeAutoOffsetReset(
                 clusterProperties.getProperty(
                         ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
                         globalProperties.getProperty(
@@ -56,44 +61,82 @@ public class KafkaPropertiesUtil {
                                 startingOffsetsInitializer.getAutoOffsetResetStrategy().name())));
     }
 
-    /** Parses the configured auto offset reset strategy. */
-    public static OffsetResetStrategy getResetStrategy(@Nonnull String offsetResetConfig) {
-        return Arrays.stream(OffsetResetStrategy.values())
-                .filter(
-                        offsetResetStrategy ->
-                                offsetResetStrategy
-                                        .name()
-                                        .equals(offsetResetConfig.toUpperCase(Locale.ROOT)))
-                .findAny()
-                .orElseThrow(
-                        () ->
-                                new IllegalArgumentException(
-                                        String.format(
-                                                "%s can not be set to %s. Valid values: [%s]",
-                                                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
-                                                offsetResetConfig,
-                                                Arrays.stream(OffsetResetStrategy.values())
-                                                        .map(Enum::name)
-                                                        .map(String::toLowerCase)
-                                                        .collect(Collectors.joining(",")))));
+    /**
+     * Validates a configured {@code auto.offset.reset} and returns the value to pass to the
+     * consumer.
+     *
+     * <p>Leading and trailing whitespace is removed first, as the consumer does. {@code earliest},
+     * {@code latest} and {@code none} are accepted in any case and returned in lower case. Any
+     * other value, such as {@code by_duration:PT1H}, is checked by the validator of the {@code
+     * kafka-clients} version on the classpath and returned otherwise unchanged, so the connector
+     * accepts exactly the strategies the consumer accepts.
+     *
+     * @throws IllegalArgumentException if the consumer would reject the value
+     */
+    public static String normalizeAutoOffsetReset(@Nonnull String offsetResetConfig) {
+        String trimmed = offsetResetConfig.trim();
+        Optional<OffsetResetStrategy> strategy = parseOffsetResetStrategy(trimmed);
+        if (strategy.isPresent()) {
+            return strategy.get().name().toLowerCase(Locale.ROOT);
+        }
+        ConfigDef.Validator validator =
+                ConsumerConfig.configDef()
+                        .configKeys()
+                        .get(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG)
+                        .validator;
+        try {
+            validator.ensureValid(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, trimmed);
+        } catch (ConfigException e) {
+            throw new IllegalArgumentException(
+                    String.format(
+                            "%s can not be set to %s. Valid values: %s",
+                            ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, offsetResetConfig, validator),
+                    e);
+        }
+        return trimmed;
     }
 
     /**
-     * Returns whether the configured strategy opposes a positional initializer strategy. Never true
-     * for an initializer that {@link OffsetsInitializer#resolvesConcreteOffsets() resolves concrete
-     * offsets}, whose reset strategy does not decide where a split starts.
+     * Returns the {@link OffsetResetStrategy} named by {@code offsetResetConfig}, ignoring case and
+     * surrounding whitespace, or an empty result for a strategy the enum cannot represent, such as
+     * {@code by_duration}. It does not validate the value; see {@link
+     * #normalizeAutoOffsetReset(String)}.
+     */
+    public static Optional<OffsetResetStrategy> parseOffsetResetStrategy(
+            @Nonnull String offsetResetConfig) {
+        return Arrays.stream(OffsetResetStrategy.values())
+                .filter(strategy -> strategy.name().equalsIgnoreCase(offsetResetConfig.trim()))
+                .findAny();
+    }
+
+    /**
+     * Returns whether the configured reset opposes a positional initializer strategy. A {@code
+     * by_duration} reset opposes both {@code earliest} and {@code latest}, since it starts at
+     * neither end. Never true for an initializer that {@link
+     * OffsetsInitializer#resolvesConcreteOffsets() resolves concrete offsets}, whose reset strategy
+     * does not decide where a split starts.
+     *
+     * <p>{@code configuredOffsetReset} must come from {@link #normalizeAutoOffsetReset(String)}:
+     * any value outside the enum is taken to be a valid {@code by_duration} strategy.
      */
     public static boolean hasOpposingOffsetResetStrategies(
-            @Nonnull OffsetResetStrategy configuredResetStrategy,
+            @Nonnull String configuredOffsetReset,
             @Nonnull OffsetsInitializer startingOffsetsInitializer) {
         if (startingOffsetsInitializer.resolvesConcreteOffsets()) {
             return false;
         }
         OffsetResetStrategy initializerResetStrategy =
                 startingOffsetsInitializer.getAutoOffsetResetStrategy();
-        return isPositionalResetStrategy(configuredResetStrategy)
-                && isPositionalResetStrategy(initializerResetStrategy)
-                && configuredResetStrategy != initializerResetStrategy;
+        if (!isPositionalResetStrategy(initializerResetStrategy)) {
+            return false;
+        }
+        return parseOffsetResetStrategy(configuredOffsetReset)
+                .map(
+                        configuredResetStrategy ->
+                                isPositionalResetStrategy(configuredResetStrategy)
+                                        && configuredResetStrategy != initializerResetStrategy)
+                // by_duration
+                .orElse(true);
     }
 
     private static boolean isPositionalResetStrategy(OffsetResetStrategy resetStrategy) {

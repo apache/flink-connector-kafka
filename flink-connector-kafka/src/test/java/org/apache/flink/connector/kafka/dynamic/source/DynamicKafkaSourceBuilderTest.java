@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Tests for {@link DynamicKafkaSourceBuilder}. */
 class DynamicKafkaSourceBuilderTest {
@@ -80,6 +81,31 @@ class DynamicKafkaSourceBuilderTest {
                                 .getProperties()
                                 .getProperty(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG))
                 .isEqualTo("none");
+    }
+
+    @Test
+    void testAutoOffsetResetAcceptsByDuration() {
+        assertThat(
+                        baseBuilder()
+                                .setProperty(
+                                        ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "by_duration:PT1H")
+                                .build()
+                                .getProperties()
+                                .getProperty(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG))
+                .isEqualTo("by_duration:PT1H");
+    }
+
+    @Test
+    void testAutoOffsetResetRejectsValueTheConsumerRejects() {
+        assertThatThrownBy(
+                        () ->
+                                baseBuilder()
+                                        .setProperty(
+                                                ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
+                                                "by_duration:1h")
+                                        .build())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith("auto.offset.reset can not be set to by_duration:1h.");
     }
 
     @Test

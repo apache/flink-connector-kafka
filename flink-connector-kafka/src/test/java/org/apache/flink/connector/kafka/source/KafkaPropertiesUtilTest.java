@@ -27,13 +27,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.Properties;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Tests for {@link KafkaPropertiesUtil}. */
 class KafkaPropertiesUtilTest {
@@ -41,34 +44,92 @@ class KafkaPropertiesUtilTest {
     @Test
     void testUsesInitializerStrategyWhenResetPropertiesAreAbsent() {
         assertThat(
-                        KafkaPropertiesUtil.resolveAutoOffsetResetStrategy(
+                        KafkaPropertiesUtil.resolveAutoOffsetReset(
                                 new Properties(), new Properties(), OffsetsInitializer.earliest()))
-                .isEqualTo(OffsetResetStrategy.EARLIEST);
+                .isEqualTo("earliest");
 
         assertThat(
-                        KafkaPropertiesUtil.resolveAutoOffsetResetStrategy(
+                        KafkaPropertiesUtil.resolveAutoOffsetReset(
                                 new Properties(), new Properties(), OffsetsInitializer.latest()))
-                .isEqualTo(OffsetResetStrategy.EARLIEST);
+                .isEqualTo("earliest");
     }
 
     @Test
     void testClusterResetPropertyOverridesInitializerStrategy() {
         assertThat(
-                        KafkaPropertiesUtil.resolveAutoOffsetResetStrategy(
+                        KafkaPropertiesUtil.resolveAutoOffsetReset(
                                 new Properties(),
                                 resetProperties("none"),
                                 OffsetsInitializer.earliest()))
-                .isEqualTo(OffsetResetStrategy.NONE);
+                .isEqualTo("none");
     }
 
     @Test
     void testClusterResetPropertyOverridesGlobalAndInitializerStrategies() {
         assertThat(
-                        KafkaPropertiesUtil.resolveAutoOffsetResetStrategy(
+                        KafkaPropertiesUtil.resolveAutoOffsetReset(
                                 resetProperties("none"),
                                 resetProperties("earliest"),
                                 OffsetsInitializer.latest()))
-                .isEqualTo(OffsetResetStrategy.EARLIEST);
+                .isEqualTo("earliest");
+    }
+
+    @Test
+    void testResolvesByDurationReset() {
+        assertThat(
+                        KafkaPropertiesUtil.resolveAutoOffsetReset(
+                                resetProperties("by_duration:PT1H"),
+                                new Properties(),
+                                OffsetsInitializer.earliest()))
+                .isEqualTo("by_duration:PT1H");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"earliest", "EARLIEST", "Latest", "none"})
+    void testNormalizesEnumStrategiesToLowerCase(String offsetReset) {
+        assertThat(KafkaPropertiesUtil.normalizeAutoOffsetReset(offsetReset))
+                .isEqualTo(offsetReset.toLowerCase(Locale.ROOT));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"by_duration:PT1H", "by_duration:P1DT30M"})
+    void testAcceptsByDurationUnchanged(String offsetReset) {
+        assertThat(KafkaPropertiesUtil.normalizeAutoOffsetReset(offsetReset))
+                .isEqualTo(offsetReset);
+        assertThat(KafkaPropertiesUtil.parseOffsetResetStrategy(offsetReset)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" latest", "latest ", "\tEarliest\n"})
+    void testTrimsEnumStrategiesLikeTheConsumer(String offsetReset) {
+        assertThat(KafkaPropertiesUtil.normalizeAutoOffsetReset(offsetReset))
+                .isEqualTo(offsetReset.trim().toLowerCase(Locale.ROOT));
+        assertThat(KafkaPropertiesUtil.parseOffsetResetStrategy(offsetReset)).isPresent();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"by_duration:PT1H ", " by_duration:PT1H"})
+    void testTrimsByDurationLikeTheConsumer(String offsetReset) {
+        assertThat(KafkaPropertiesUtil.normalizeAutoOffsetReset(offsetReset))
+                .isEqualTo("by_duration:PT1H");
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "errorStrategy",
+                "by_duration:",
+                "by_duration:-PT1H",
+                "by_duration:1h",
+                "by_duration:PT-1H",
+                "late st"
+            })
+    void testRejectsValuesTheConsumerRejects(String offsetReset) {
+        assertThatThrownBy(() -> KafkaPropertiesUtil.normalizeAutoOffsetReset(offsetReset))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageStartingWith(
+                        "auto.offset.reset can not be set to " + offsetReset + ". Valid values: ")
+                .hasMessageContaining("by_duration");
     }
 
     @ParameterizedTest
@@ -84,13 +145,15 @@ class KafkaPropertiesUtilTest {
 
         assertThat(
                         KafkaPropertiesUtil.hasOpposingOffsetResetStrategies(
-                                configuredResetStrategy,
+                                configuredResetStrategy.name().toLowerCase(Locale.ROOT),
                                 OffsetsInitializer.committedOffsets(initializerResetStrategy)))
                 .isEqualTo(expected);
     }
 
-    @Test
-    void testDoesNotDetectOpposingStrategiesForInitializersResolvingConcreteOffsets() {
+    @ParameterizedTest
+    @ValueSource(strings = {"latest", "by_duration:PT1H"})
+    void testDoesNotDetectOpposingStrategiesForInitializersResolvingConcreteOffsets(
+            String configuredOffsetReset) {
         TopicPartition tp = new TopicPartition("topic", 0);
         assertThat(
                         Stream.of(
@@ -102,9 +165,23 @@ class KafkaPropertiesUtilTest {
                                 assertThat(
                                                 KafkaPropertiesUtil
                                                         .hasOpposingOffsetResetStrategies(
-                                                                OffsetResetStrategy.LATEST,
-                                                                initializer))
+                                                                configuredOffsetReset, initializer))
                                         .isFalse());
+    }
+
+    @ParameterizedTest
+    @MethodSource("allOffsetResetStrategies")
+    void testByDurationOpposesPositionalInitializerStrategies(
+            OffsetResetStrategy initializerResetStrategy) {
+        assertThat(
+                        KafkaPropertiesUtil.hasOpposingOffsetResetStrategies(
+                                "by_duration:PT1H",
+                                OffsetsInitializer.committedOffsets(initializerResetStrategy)))
+                .isEqualTo(initializerResetStrategy != OffsetResetStrategy.NONE);
+    }
+
+    private static Stream<OffsetResetStrategy> allOffsetResetStrategies() {
+        return Arrays.stream(OffsetResetStrategy.values());
     }
 
     private static Stream<Arguments> allOffsetResetStrategyPairs() {
