@@ -97,6 +97,9 @@ under the License.
 		<flink.surefire.baseArgLine>-XX:+UseG1GC -Xms256m -XX:+IgnoreUnrecognizedVMOptions
 		${flink.connector.module.config}
 		</flink.surefire.baseArgLine>
+		<!-- The outer class runs its @Nested classes; without this exclude the integration-tests
+		execution also runs every nested class file on its own. -->
+		<additionalExcludes>**/*$*</additionalExcludes>
 	</properties>
 
 	<dependencyManagement>
