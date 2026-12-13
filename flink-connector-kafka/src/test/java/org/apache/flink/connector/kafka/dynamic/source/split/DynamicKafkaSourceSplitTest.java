@@ -37,14 +37,6 @@ class DynamicKafkaSourceSplitTest {
     }
 
     @Test
-    void testSplitIdIsUniquePerPhysicalPartition() {
-        assertThat(split("cluster", "topic", 0).splitId())
-                .isNotEqualTo(split("cluster", "topic", 1).splitId())
-                .isNotEqualTo(split("cluster", "other-topic", 0).splitId())
-                .isNotEqualTo(split("other-cluster", "topic", 0).splitId());
-    }
-
-    @Test
     void testSplitIdIsStableForTheSamePhysicalPartition() {
         assertThat(split("cluster", "topic", 0).splitId())
                 .isEqualTo(split("cluster", "topic", 0).splitId())

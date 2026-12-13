@@ -202,8 +202,8 @@ class ReaderRecoveryGateTest {
 
     @Test
     void testMergeKeepsDistinctPartitionsWithAmbiguousClusterAndTopicIds() {
-        // Cluster "a" topic "b-c" and cluster "a-b" topic "c" are the same partition name once the
-        // cluster id and the partition id are joined, so the split ids have to stay distinct.
+        // Cluster "a" topic "b-c" and cluster "a-b" topic "c" would give the same split id if the
+        // cluster id and the partition id were joined with a plain dash.
         DynamicKafkaSourceSplit firstSplit =
                 new DynamicKafkaSourceSplit(
                         "a", new KafkaPartitionSplit(new TopicPartition("b-c", 0), 123L));
