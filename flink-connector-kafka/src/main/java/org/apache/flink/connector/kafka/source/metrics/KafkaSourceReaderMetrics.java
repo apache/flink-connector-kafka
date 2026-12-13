@@ -55,6 +55,9 @@ import java.util.function.Predicate;
  * metric:
  * "{some_parent_groups}.operator.KafkaSourceReader.topic.my-topic.partition.1.currentOffset"
  *
+ * <p>and the records lag of that partition, its share of {@link MetricNames#PENDING_RECORDS}, in
+ * metric: "{some_parent_groups}.operator.KafkaSourceReader.topic.my-topic.partition.1.recordsLag"
+ *
  * <p>and number of successful commits will be reported in metric:
  * "{some_parent_groups}.operator.KafkaSourceReader.commitsSucceeded"
  *
@@ -74,6 +77,7 @@ public class KafkaSourceReaderMetrics {
     public static final String PARTITION_GROUP = "partition";
     public static final String CURRENT_OFFSET_METRIC_GAUGE = "currentOffset";
     public static final String COMMITTED_OFFSET_METRIC_GAUGE = "committedOffset";
+    public static final String RECORDS_LAG_METRIC_GAUGE = "recordsLag";
     public static final String COMMITS_SUCCEEDED_METRIC_COUNTER = "commitsSucceeded";
     public static final String COMMITS_FAILED_METRIC_COUNTER = "commitsFailed";
     public static final String KAFKA_CONSUMER_METRIC_GROUP = "KafkaConsumer";
@@ -98,8 +102,9 @@ public class KafkaSourceReaderMetrics {
     // Map for tracking current consuming / committing offsets
     private final Map<TopicPartition, Offset> offsets = new HashMap<>();
 
-    // Map for tracking records lag of topic partitions
-    @Nullable private ConcurrentMap<TopicPartition, Metric> recordsLagMetrics;
+    // Map for tracking records lag of topic partitions. Volatile because the per-partition
+    // records lag gauges are registered, and may be read, before the map is created.
+    @Nullable private volatile ConcurrentMap<TopicPartition, Metric> recordsLagMetrics;
 
     // Kafka raw metric for bytes consumed total
     @Nullable private Metric bytesConsumedTotalMetric;
@@ -221,8 +226,7 @@ public class KafkaSourceReaderMetrics {
                     () -> {
                         long pendingRecordsTotal = 0;
                         for (Metric recordsLagMetric : this.recordsLagMetrics.values()) {
-                            pendingRecordsTotal +=
-                                    ((Double) recordsLagMetric.metricValue()).longValue();
+                            pendingRecordsTotal += recordsLagValue(recordsLagMetric);
                         }
                         return pendingRecordsTotal;
                     });
@@ -279,6 +283,22 @@ public class KafkaSourceReaderMetrics {
                 () ->
                         offsets.getOrDefault(tp, new Offset(INITIAL_OFFSET, INITIAL_OFFSET))
                                 .committedOffset);
+        topicPartitionGroup.gauge(RECORDS_LAG_METRIC_GAUGE, () -> recordsLagOf(tp));
+    }
+
+    /**
+     * The share of {@link MetricNames#PENDING_RECORDS} that the given partition contributes: its
+     * tracked records-lag, or 0 while no records-lag metric is tracked for it (before its first
+     * records arrive, and after {@link #removeRecordsLagMetric}).
+     */
+    private long recordsLagOf(TopicPartition tp) {
+        final ConcurrentMap<TopicPartition, Metric> lags = recordsLagMetrics;
+        final Metric lag = lags == null ? null : lags.get(tp);
+        return lag == null ? 0L : recordsLagValue(lag);
+    }
+
+    private static long recordsLagValue(Metric recordsLagMetric) {
+        return ((Double) recordsLagMetric.metricValue()).longValue();
     }
 
     private void checkTopicPartitionTracked(TopicPartition tp) {

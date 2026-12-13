@@ -362,7 +362,7 @@ Kafka source exposes the following metrics in the respective [scope]({{< ref "do
   </thead>
   <tbody>
     <tr>
-        <th rowspan="8">Operator</th>
+        <th rowspan="9">Operator</th>
         <td>currentEmitEventTimeLag</td>
         <td>n/a</td>
         <td>The time span from the record event timestamp to the time the record is emitted by the source connector¹: <code>currentEmitEventTimeLag = EmitTime - EventTime.</code></td>
@@ -413,6 +413,14 @@ Kafka source exposes the following metrics in the respective [scope]({{< ref "do
       <td>topic, partition</td>
       <td>The consumer's current read offset, for each partition. A particular
       partition's metric can be specified by topic name and partition id.</td>
+      <td>Gauge</td>
+    </tr>
+    <tr>
+      <td>KafkaSourceReader.recordsLag</td>
+      <td>topic, partition</td>
+      <td>The number of records after the consumer's current read offset, for each partition. This is the
+      partition's part of <code>pendingRecords</code>, so the values of one reader add up to it. A partition
+      reports 0 until the reader fetches records from it, and after the reader stops reading it.</td>
       <td>Gauge</td>
     </tr>
   </tbody>
