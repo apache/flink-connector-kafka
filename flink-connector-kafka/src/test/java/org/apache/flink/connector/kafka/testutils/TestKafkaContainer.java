@@ -17,6 +17,13 @@
 
 package org.apache.flink.connector.kafka.testutils;
 
+import org.apache.flink.core.testutils.CommonTestUtils;
+
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.admin.FeatureUpdate;
+import org.apache.kafka.clients.admin.FinalizedVersionRange;
+import org.apache.kafka.clients.admin.UpdateFeaturesOptions;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.output.OutputFrame;
@@ -26,7 +33,10 @@ import org.testcontainers.lifecycle.Startable;
 import org.testcontainers.utility.DockerImageName;
 
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 /**
@@ -49,6 +59,8 @@ import java.util.function.Consumer;
  * lifecycle management and preventing orphan containers.
  */
 public class TestKafkaContainer implements AutoCloseable, Startable {
+
+    private static final String TRANSACTION_VERSION_FEATURE = "transaction.version";
 
     private final GenericContainer<?> delegate;
     private final boolean isConfluentImage;
@@ -149,6 +161,87 @@ public class TestKafkaContainer implements AutoCloseable, Startable {
         // Apache Kafka container handles network aliases automatically through withNetworkAliases()
         // No additional configuration needed here
         delegate.start();
+    }
+
+    /**
+     * Finalizes the {@code transaction.version} feature (KIP-890) of the running broker at the
+     * given level.
+     *
+     * <p>A new Kafka 4.x broker finalizes level 2. A cluster that was upgraded in place stays on a
+     * lower level until an operator raises it, so the lower levels are still in use:
+     *
+     * <ul>
+     *   <li>0 is the original protocol: the producer registers each partition of a transaction at
+     *       the transaction coordinator.
+     *   <li>1 only changes the record format of the transaction log.
+     *   <li>2 registers a partition with the first records that are produced to it, and the broker
+     *       bumps the producer epoch when a transaction completes.
+     * </ul>
+     *
+     * <p>A producer reads the level when it initializes transactions and again when it completes
+     * one, so call this before creating any client that uses transactions.
+     */
+    public void setTransactionVersion(int level) {
+        try (Admin admin =
+                Admin.create(
+                        Collections.singletonMap(
+                                AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
+                                getBootstrapServers()))) {
+            final int current = getTransactionVersion(admin);
+            if (current != level) {
+                admin.updateFeatures(
+                                Collections.singletonMap(
+                                        TRANSACTION_VERSION_FEATURE,
+                                        new FeatureUpdate(
+                                                (short) level,
+                                                level < current
+                                                        ? FeatureUpdate.UpgradeType.SAFE_DOWNGRADE
+                                                        : FeatureUpdate.UpgradeType.UPGRADE)),
+                                new UpdateFeaturesOptions())
+                        .all()
+                        .get();
+            }
+            // the controller has accepted the level, the broker announces it a moment later
+            CommonTestUtils.waitUtil(
+                    () -> getTransactionVersion(admin) == level,
+                    Duration.ofMinutes(1),
+                    "The broker did not finalize " + TRANSACTION_VERSION_FEATURE + " " + level);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (ExecutionException | TimeoutException e) {
+            throw new IllegalStateException(
+                    "Could not set " + TRANSACTION_VERSION_FEATURE + " to " + level, e);
+        }
+    }
+
+    /** Returns the level at which the broker has finalized {@code transaction.version}. */
+    public int getTransactionVersion() {
+        try (Admin admin =
+                Admin.create(
+                        Collections.singletonMap(
+                                AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG,
+                                getBootstrapServers()))) {
+            return getTransactionVersion(admin);
+        }
+    }
+
+    /** A broker reports only features with a level above 0. */
+    private static int getTransactionVersion(Admin admin) {
+        try {
+            final FinalizedVersionRange range =
+                    admin.describeFeatures()
+                            .featureMetadata()
+                            .get()
+                            .finalizedFeatures()
+                            .get(TRANSACTION_VERSION_FEATURE);
+            return range == null ? 0 : range.maxVersionLevel();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } catch (ExecutionException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** Stops the container. Required for correct @Container support. */

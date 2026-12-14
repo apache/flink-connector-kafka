@@ -43,7 +43,16 @@ import static org.apache.kafka.common.internals.Topic.TRANSACTION_STATE_TOPIC_NA
  */
 class KafkaTransactionLog {
 
-    private static final int SUPPORTED_KAFKA_SCHEMA_VERSION = 0;
+    private static final short KEY_SCHEMA_VERSION = 0;
+
+    /**
+     * Value schema versions of {@code __transaction_state} that this class reads. Version 1 is
+     * written once the cluster's {@code transaction.version} feature is 1 or higher (KIP-890). It
+     * is a flexible version that only appends tagged fields, so the fixed fields up to the
+     * transaction status sit at the same offsets as in version 0.
+     */
+    private static final short MAX_VALUE_SCHEMA_VERSION = 1;
+
     private final Properties consumerConfig;
 
     /**
@@ -77,7 +86,7 @@ class KafkaTransactionLog {
     private Optional<TransactionRecord> parseTransaction(
             ConsumerRecord<byte[], byte[]> consumerRecord, Predicate<String> transactionIdFilter) {
         final ByteBuffer keyBuffer = ByteBuffer.wrap(consumerRecord.key());
-        checkKafkaSchemaVersionMatches(keyBuffer);
+        checkSchemaVersion("key", keyBuffer.getShort(), KEY_SCHEMA_VERSION);
         // Ignore 2 bytes because Kafka's internal representation
         keyBuffer.getShort();
         final String transactionalId = StandardCharsets.UTF_8.decode(keyBuffer).toString();
@@ -87,7 +96,7 @@ class KafkaTransactionLog {
         }
 
         final ByteBuffer valueBuffer = ByteBuffer.wrap(consumerRecord.value());
-        checkKafkaSchemaVersionMatches(valueBuffer);
+        checkSchemaVersion("value", valueBuffer.getShort(), MAX_VALUE_SCHEMA_VERSION);
         final TransactionState state = TransactionState.fromByte(readTransactionState(valueBuffer));
 
         return Optional.of(new TransactionRecord(transactionalId, state));
@@ -187,13 +196,12 @@ class KafkaTransactionLog {
         }
     }
 
-    private static void checkKafkaSchemaVersionMatches(ByteBuffer buffer) {
-        final short version = buffer.getShort();
-        if (version != SUPPORTED_KAFKA_SCHEMA_VERSION) {
+    private static void checkSchemaVersion(String part, short version, short maxSupported) {
+        if (version < 0 || version > maxSupported) {
             throw new IllegalStateException(
                     String.format(
-                            "Kafka has changed the schema version from %s to %s",
-                            SUPPORTED_KAFKA_SCHEMA_VERSION, version));
+                            "Unsupported %s schema version %s in %s, the highest supported version is %s",
+                            part, version, TRANSACTION_STATE_TOPIC_NAME, maxSupported));
         }
     }
 }
