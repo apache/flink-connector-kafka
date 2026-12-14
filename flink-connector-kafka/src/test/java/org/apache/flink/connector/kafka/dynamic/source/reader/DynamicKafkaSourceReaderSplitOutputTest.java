@@ -130,6 +130,47 @@ class DynamicKafkaSourceReaderSplitOutputTest {
         }
     }
 
+    @Test
+    void testExpiredPendingSplitOutputIsReleasedBeforeMetadataValidation() throws Exception {
+        DynamicKafkaSourceSplit expiredSplit =
+                split(SHORT_CLUSTER_ID, DASHED_TOPIC).retainUntil(0L);
+        DynamicKafkaSourceSplit activeSplit = split(LONG_CLUSTER_ID, PLAIN_TOPIC);
+
+        Map<String, FakeSplitReader> splitReadersByCluster = new HashMap<>();
+        splitReadersByCluster.put(
+                LONG_CLUSTER_ID, new FakeSplitReader(records(activeSplit, 60L, false)));
+
+        try (DynamicKafkaSourceReader<Integer> reader =
+                new SplitOutputTestReader(splitReadersByCluster)) {
+            MultiplexingReaderOutput readerOutput = new MultiplexingReaderOutput();
+            // Model SourceOperator, which creates outputs before the reader sees metadata.
+            readerOutput.createOutputForSplit(expiredSplit.splitId());
+            reader.addSplits(Collections.singletonList(expiredSplit));
+            reader.pollNext(readerOutput);
+
+            Map<String, ClusterMetadata> metadata = new HashMap<>();
+            metadata.put(
+                    LONG_CLUSTER_ID,
+                    new ClusterMetadata(Collections.singleton(PLAIN_TOPIC), new Properties()));
+            reader.handleSourceEvents(metadataUpdateEvent(metadata));
+
+            assertThat(readerOutput.releasedSplitIds())
+                    .as("an expired pending split must release its pre-metadata output")
+                    .containsExactly(expiredSplit.splitId());
+
+            readerOutput.createOutputForSplit(activeSplit.splitId());
+            reader.addSplits(Collections.singletonList(activeSplit));
+            pollUntil(
+                    reader,
+                    readerOutput,
+                    () -> readerOutput.watermarksOf(activeSplit.splitId()).contains(60L));
+
+            assertThat(readerOutput.combinedWatermarks())
+                    .as("the expired output must not hold back the combined watermark")
+                    .endsWith(60L);
+        }
+    }
+
     private static void pollUntil(
             DynamicKafkaSourceReader<Integer> reader,
             ReaderOutput<Integer> readerOutput,
