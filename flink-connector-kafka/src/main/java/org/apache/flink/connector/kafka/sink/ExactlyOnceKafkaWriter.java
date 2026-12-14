@@ -39,7 +39,6 @@ import org.apache.flink.connector.kafka.sink.internal.TransactionNamingStrategyI
 import org.apache.flink.connector.kafka.sink.internal.TransactionOwnership;
 import org.apache.flink.connector.kafka.util.AdminUtils;
 import org.apache.flink.runtime.checkpoint.CheckpointIDCounter;
-import org.apache.flink.util.FlinkRuntimeException;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -114,10 +113,6 @@ class ExactlyOnceKafkaWriter<IN> extends KafkaWriter<IN> {
     /**
      * Constructor creating a kafka writer.
      *
-     * <p>It will throw a {@link RuntimeException} if {@link
-     * KafkaRecordSerializationSchema#open(SerializationSchema.InitializationContext,
-     * KafkaRecordSerializationSchema.KafkaSinkContext)} fails.
-     *
      * @param deliveryGuarantee the Sink's delivery guarantee
      * @param kafkaProducerConfig the properties to configure the {@link FlinkKafkaInternalProducer}
      * @param transactionalIdPrefix used to create the transactionalIds
@@ -149,12 +144,6 @@ class ExactlyOnceKafkaWriter<IN> extends KafkaWriter<IN> {
         this.transactionNamingStrategy =
                 checkNotNull(
                         transactionNamingStrategy, "transactionNamingStrategy must not be null");
-
-        try {
-            recordSerializer.open(schemaContext, kafkaSinkContext);
-        } catch (Exception e) {
-            throw new FlinkRuntimeException("Cannot initialize schema.", e);
-        }
 
         this.recoveredStates = checkNotNull(recoveredStates, "recoveredStates");
         TaskInfo taskInfo = sinkInitContext.getTaskInfo();
@@ -189,10 +178,19 @@ class ExactlyOnceKafkaWriter<IN> extends KafkaWriter<IN> {
                         producerPool);
     }
 
+    /**
+     * Opens the {@link KafkaRecordSerializationSchema}, aborts lingering transactions and starts
+     * the first transaction.
+     *
+     * @throws RuntimeException if {@link
+     *     KafkaRecordSerializationSchema#open(SerializationSchema.InitializationContext,
+     *     KafkaRecordSerializationSchema.KafkaSinkContext)} fails
+     */
     @Override
     public void initialize() {
         // Workaround for FLINK-37612: ensure that we are not leaking producers
         try {
+            openSchema();
             abortLingeringTransactions(
                     checkNotNull(recoveredStates, "recoveredStates"), restoredCheckpointId + 1);
             this.currentProducer = startTransaction(restoredCheckpointId + 1);
@@ -285,7 +283,7 @@ class ExactlyOnceKafkaWriter<IN> extends KafkaWriter<IN> {
         // Note that this may leave the transaction open if an error happens in streaming between
         // #prepareCommit and #snapshotState. However, aborting here is best effort anyways and
         // recovery will cleanup the transaction.
-        if (currentProducer.hasRecordsInTransaction()) {
+        if (currentProducer != null && currentProducer.hasRecordsInTransaction()) {
             try {
                 currentProducer.abortTransaction();
             } catch (ProducerFencedException e) {
