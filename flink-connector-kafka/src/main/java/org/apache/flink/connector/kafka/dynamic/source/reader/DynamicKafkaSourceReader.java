@@ -61,6 +61,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -530,7 +531,7 @@ public class DynamicKafkaSourceReader<T> implements SourceReader<T, DynamicKafka
         kafkaClusterMetricGroupManager.close();
     }
 
-    private KafkaSourceReader<T> createReader(String kafkaClusterId) throws Exception {
+    KafkaSourceReader<T> createReader(String kafkaClusterId) throws Exception {
         FutureCompletingBlockingQueue<RecordsWithSplitIds<ConsumerRecord<byte[], byte[]>>>
                 elementsQueue = new FutureCompletingBlockingQueue<>();
         Properties readerSpecificProperties = new Properties();
@@ -747,7 +748,18 @@ public class DynamicKafkaSourceReader<T> implements SourceReader<T, DynamicKafka
         long currentTimeMillis = System.currentTimeMillis();
         retainedSplits.removeIf(
                 split -> split.isRetained() && !split.isRetained(currentTimeMillis));
-        pendingSplits.removeIf(split -> split.isRetained() && !split.isRetained(currentTimeMillis));
+
+        // SourceOperator creates an output for every pending split before the first metadata
+        // update. Expired pending splits never reach validatePendingSplit(), so release their
+        // outputs here.
+        Iterator<DynamicKafkaSourceSplit> pendingSplitsIterator = pendingSplits.iterator();
+        while (pendingSplitsIterator.hasNext()) {
+            DynamicKafkaSourceSplit pendingSplit = pendingSplitsIterator.next();
+            if (pendingSplit.isRetained() && !pendingSplit.isRetained(currentTimeMillis)) {
+                releaseOrDeferSplitOutput(pendingSplit.splitId());
+                pendingSplitsIterator.remove();
+            }
+        }
     }
 
     private int getNumberOfActiveSplits() {
