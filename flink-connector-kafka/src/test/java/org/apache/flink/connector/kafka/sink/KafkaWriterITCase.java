@@ -26,19 +26,20 @@ import org.apache.flink.metrics.groups.SinkWriterMetricGroup;
 import org.apache.flink.runtime.testutils.MiniClusterResourceConfiguration;
 import org.apache.flink.test.junit5.MiniClusterExtension;
 
+import org.apache.kafka.clients.producer.ProducerConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
-import java.util.stream.IntStream;
 
+import static org.apache.flink.core.testutils.CommonTestUtils.waitUtil;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** Tests for the standalone KafkaWriter. */
@@ -122,25 +123,25 @@ public class KafkaWriterITCase extends KafkaWriterTestBase {
 
     @Test
     public void testCurrentSendTimeMetric() throws Exception {
-        try (final KafkaWriter<Integer> writer = createWriter(DeliveryGuarantee.AT_LEAST_ONCE)) {
+        // The gauge reports whole milliseconds. A record that is flushed right away can pass
+        // through the producer in less than a millisecond, which reads as 0. Without a flush, the
+        // record waits in the producer for linger.ms, and that time is part of the gauge. The
+        // setting is explicit because its default depends on the version of the Kafka client.
+        try (final KafkaWriter<Integer> writer =
+                createWriter(
+                        builder ->
+                                builder.setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
+                                        .setProperty(ProducerConfig.LINGER_MS_CONFIG, "50"),
+                        createInitContext())) {
             final Optional<Gauge<Long>> currentSendTime =
                     metricListener.getGauge("currentSendTime");
             assertThat(currentSendTime.isPresent()).isTrue();
             assertThat(currentSendTime.get().getValue()).isEqualTo(0L);
-            IntStream.range(0, 100)
-                    .forEach(
-                            (run) -> {
-                                try {
-                                    writer.write(1, SINK_WRITER_CONTEXT);
-                                    // Manually flush the records to generate a sendTime
-                                    if (run % 10 == 0) {
-                                        writer.flush(false);
-                                    }
-                                } catch (IOException | InterruptedException e) {
-                                    throw new RuntimeException("Failed writing Kafka record.");
-                                }
-                            });
-            assertThat(currentSendTime.get().getValue()).isGreaterThan(0L);
+            writer.write(1, SINK_WRITER_CONTEXT);
+            waitUtil(
+                    () -> currentSendTime.get().getValue() > 0L,
+                    Duration.ofMinutes(1),
+                    "currentSendTime did not report the time of the sent record");
             writer.flush(true);
         }
     }
