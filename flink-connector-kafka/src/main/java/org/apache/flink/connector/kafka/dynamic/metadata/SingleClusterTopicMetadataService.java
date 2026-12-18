@@ -144,6 +144,7 @@ public class SingleClusterTopicMetadataService implements KafkaMetadataService {
     public void close() {
         if (adminClient != null) {
             adminClient.close();
+            adminClient = null;
         }
     }
 }
