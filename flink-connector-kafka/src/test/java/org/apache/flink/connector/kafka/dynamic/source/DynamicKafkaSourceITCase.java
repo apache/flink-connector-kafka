@@ -66,7 +66,7 @@ import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.streaming.api.functions.sink.legacy.RichSinkFunction;
 import org.apache.flink.streaming.connectors.kafka.DynamicKafkaSourceTestHelper;
 import org.apache.flink.streaming.connectors.kafka.KafkaTestBase;
-import org.apache.flink.test.util.MiniClusterWithClientResource;
+import org.apache.flink.test.junit5.MiniClusterExtension;
 import org.apache.flink.test.util.TestUtils;
 import org.apache.flink.testutils.junit.SharedObjectsExtension;
 import org.apache.flink.testutils.junit.SharedReference;
@@ -81,9 +81,7 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.IntegerDeserializer;
 import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -120,16 +118,34 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * Integration tests for {@link org.apache.flink.connector.kafka.dynamic.source.DynamicKafkaSource}.
  */
-class DynamicKafkaSourceITTest {
+class DynamicKafkaSourceITCase {
 
-    private static final String TOPIC = "DynamicKafkaSourceITTest";
+    private static final String TOPIC = "DynamicKafkaSourceITCase";
     private static final int NUM_PARTITIONS = 3;
     private static final int NUM_RECORDS_PER_SPLIT = 5;
+    private static final String METRICS_JOB_NAME = "test-metrics-lifecycle-management";
+    private static final String RETAINED_REMOVED_CLUSTER_JOB_NAME =
+            "test-retained-removed-cluster-offsets";
 
     private static KafkaTestBase.KafkaClusterTestEnvMetadata kafkaClusterTestEnvMetadata0;
     private static KafkaTestBase.KafkaClusterTestEnvMetadata kafkaClusterTestEnvMetadata1;
-    MiniClusterWithClientResource miniClusterResource;
-    static InMemoryReporter reporter;
+    // Shutting a MiniCluster down closes its reporter, and the extension starts a cluster for
+    // each nested class, so every cluster gets a reporter of its own. The field is reassigned
+    // before each class runs, and the classes run one after another, so a test always reads the
+    // reporter of its own cluster. The outer class starts a cluster too; its reporter is unused.
+    private static InMemoryReporter reporter;
+
+    @RegisterExtension
+    static final MiniClusterExtension MINI_CLUSTER_RESOURCE =
+            new MiniClusterExtension(
+                    () -> {
+                        reporter = InMemoryReporter.create();
+                        return new MiniClusterResourceConfiguration.Builder()
+                                .setNumberTaskManagers(1)
+                                .setNumberSlotsPerTaskManager(2)
+                                .setConfiguration(reporter.addToConfiguration(new Configuration()))
+                                .build();
+                    });
 
     @TempDir File testDir;
 
@@ -150,26 +166,6 @@ class DynamicKafkaSourceITTest {
                     DynamicKafkaSourceTestHelper.getKafkaClusterTestEnvMetadata(0);
             kafkaClusterTestEnvMetadata1 =
                     DynamicKafkaSourceTestHelper.getKafkaClusterTestEnvMetadata(1);
-        }
-
-        @BeforeEach
-        void beforeEach() throws Exception {
-            reporter = InMemoryReporter.create();
-            miniClusterResource =
-                    new MiniClusterWithClientResource(
-                            new MiniClusterResourceConfiguration.Builder()
-                                    .setNumberTaskManagers(1)
-                                    .setNumberSlotsPerTaskManager(2)
-                                    .setConfiguration(
-                                            reporter.addToConfiguration(new Configuration()))
-                                    .build());
-            miniClusterResource.before();
-        }
-
-        @AfterEach
-        void afterEach() {
-            reporter.close();
-            miniClusterResource.after();
         }
 
         @AfterAll
@@ -210,17 +206,16 @@ class DynamicKafkaSourceITTest {
                             dynamicKafkaSource,
                             WatermarkStrategy.noWatermarks(),
                             "dynamic-kafka-src");
-            CloseableIterator<Integer> iterator = stream.executeAndCollect();
             List<Integer> results = new ArrayList<>();
-            while (results.size()
-                            < DynamicKafkaSourceTestHelper.NUM_KAFKA_CLUSTERS
-                                    * NUM_PARTITIONS
-                                    * NUM_RECORDS_PER_SPLIT
-                    && iterator.hasNext()) {
-                results.add(iterator.next());
+            try (CloseableIterator<Integer> iterator = stream.executeAndCollect()) {
+                while (results.size()
+                                < DynamicKafkaSourceTestHelper.NUM_KAFKA_CLUSTERS
+                                        * NUM_PARTITIONS
+                                        * NUM_RECORDS_PER_SPLIT
+                        && iterator.hasNext()) {
+                    results.add(iterator.next());
+                }
             }
-
-            iterator.close();
 
             // check that all test records have been consumed
             assertThat(results)
@@ -319,13 +314,13 @@ class DynamicKafkaSourceITTest {
                             dynamicKafkaSource,
                             WatermarkStrategy.noWatermarks(),
                             "dynamic-kafka-src");
-            CloseableIterator<Integer> iterator = stream.executeAndCollect();
             List<Integer> results = new ArrayList<>();
-            while (results.size() < NUM_PARTITIONS * NUM_RECORDS_PER_SPLIT && iterator.hasNext()) {
-                results.add(iterator.next());
+            try (CloseableIterator<Integer> iterator = stream.executeAndCollect()) {
+                while (results.size() < NUM_PARTITIONS * NUM_RECORDS_PER_SPLIT
+                        && iterator.hasNext()) {
+                    results.add(iterator.next());
+                }
             }
-
-            iterator.close();
 
             // check that all test records have been consumed
             assertThat(results)
@@ -342,7 +337,7 @@ class DynamicKafkaSourceITTest {
          */
         @Test
         void testByDurationResetFromClusterProperties() throws Throwable {
-            final String topic = "DynamicKafkaSourceITTest-by-duration-" + UUID.randomUUID();
+            final String topic = "DynamicKafkaSourceITCase-by-duration-" + UUID.randomUUID();
             DynamicKafkaSourceTestHelper.createTopic(0, topic, 1);
             final long twoHoursAgo = System.currentTimeMillis() - Duration.ofHours(2).toMillis();
             final List<ProducerRecord<String, Integer>> records = new ArrayList<>();
@@ -843,6 +838,7 @@ class DynamicKafkaSourceITTest {
                 writeClusterMetadataToFile(
                         metadataFile, testStreamId, topic, Collections.emptyList());
                 waitForKafkaClusterMetricsToDisappear(
+                        RETAINED_REMOVED_CLUSTER_JOB_NAME,
                         kafkaClusterTestEnvMetadata0.getKafkaClusterId());
                 waitForCompletedCheckpoint(checkpointBeforeRemoval);
 
@@ -1176,7 +1172,7 @@ class DynamicKafkaSourceITTest {
                     DynamicKafkaSourceTestHelper.produceToKafka(
                             0, fixedTopic, NUM_PARTITIONS, NUM_RECORDS_PER_SPLIT, 0);
             List<Integer> results = new ArrayList<>();
-            try (CloseableIterator<Integer> iterator = stream.executeAndCollect()) {
+            try (CloseableIterator<Integer> iterator = stream.executeAndCollect(METRICS_JOB_NAME)) {
                 while (results.size() < latestValueOffset && iterator.hasNext()) {
                     results.add(iterator.next());
                 }
@@ -1188,7 +1184,7 @@ class DynamicKafkaSourceITTest {
                                         .collect(Collectors.toList()));
 
                 // should contain only cluster 0 metrics
-                waitForOnlyKafkaClusterMetrics("kafka-cluster-0");
+                waitForOnlyKafkaClusterMetrics(METRICS_JOB_NAME, "kafka-cluster-0");
 
                 // setup test data for cluster 1 and stop consuming from cluster 0
                 latestValueOffset =
@@ -1209,7 +1205,7 @@ class DynamicKafkaSourceITTest {
                 }
 
                 // cluster 0 is not being consumed from, metrics should contain only cluster 1
-                waitForOnlyKafkaClusterMetrics("kafka-cluster-1");
+                waitForOnlyKafkaClusterMetrics(METRICS_JOB_NAME, "kafka-cluster-1");
             }
         }
 
@@ -1279,15 +1275,18 @@ class DynamicKafkaSourceITTest {
                     kafkaClusterTestEnvMetadataList);
         }
 
-        private Set<String> findKafkaClusterMetrics(InMemoryReporter inMemoryReporter) {
-            // Metrics are registered per source subtask, so aggregate every matching group.
-            return inMemoryReporter.findGroups(DYNAMIC_KAFKA_SOURCE_METRIC_GROUP).stream()
+        private Set<String> findKafkaClusterMetrics(String jobName) {
+            // Metrics are registered per source subtask, so aggregate every matching group. The
+            // MiniCluster and its reporter are shared by all tests of the class, so only the
+            // groups of this test's job count.
+            return reporter.findGroups(DYNAMIC_KAFKA_SOURCE_METRIC_GROUP).stream()
                     .flatMap(
                             group ->
-                                    inMemoryReporter.getMetricsByGroup(group).keySet().stream()
+                                    reporter.getMetricsByGroup(group).keySet().stream()
                                             .map(
                                                     metricName ->
                                                             group.getMetricIdentifier(metricName)))
+                    .filter(metricName -> metricName.contains("." + jobName + "."))
                     .filter(metricName -> metricName.contains(".kafkaCluster."))
                     .collect(Collectors.toSet());
         }
@@ -1351,7 +1350,7 @@ class DynamicKafkaSourceITTest {
                             "dynamic-kafka-src");
             stream.uid("dynamic-kafka-src");
             stream.addSink(new CollectingSink(collectedRecords)).uid("collecting-sink");
-            return env.executeAsync("test-retained-removed-cluster-offsets");
+            return env.executeAsync(RETAINED_REMOVED_CLUSTER_JOB_NAME);
         }
 
         private void waitForCollectedRecords(
@@ -1379,17 +1378,19 @@ class DynamicKafkaSourceITTest {
             return collectedRecords.applySync(ArrayList::new);
         }
 
-        private void waitForKafkaClusterMetricsToDisappear(String kafkaClusterId) throws Exception {
+        private void waitForKafkaClusterMetricsToDisappear(String jobName, String kafkaClusterId)
+                throws Exception {
             CommonTestUtils.waitUtil(
-                    () -> !hasKafkaClusterMetrics(kafkaClusterId),
+                    () -> !hasKafkaClusterMetrics(jobName, kafkaClusterId),
                     Duration.ofSeconds(30),
                     "Could not observe removed Kafka cluster metrics disappear");
         }
 
-        private void waitForOnlyKafkaClusterMetrics(String kafkaClusterId) throws Exception {
+        private void waitForOnlyKafkaClusterMetrics(String jobName, String kafkaClusterId)
+                throws Exception {
             CommonTestUtils.waitUtil(
                     () -> {
-                        Set<String> metrics = findKafkaClusterMetrics(reporter);
+                        Set<String> metrics = findKafkaClusterMetrics(jobName);
                         return !metrics.isEmpty()
                                 && metrics.stream()
                                         .allMatch(
@@ -1401,8 +1402,8 @@ class DynamicKafkaSourceITTest {
                     "Could not observe only Kafka cluster metrics for " + kafkaClusterId);
         }
 
-        private boolean hasKafkaClusterMetrics(String kafkaClusterId) {
-            return findKafkaClusterMetrics(reporter).stream()
+        private boolean hasKafkaClusterMetrics(String jobName, String kafkaClusterId) {
+            return findKafkaClusterMetrics(jobName).stream()
                     .anyMatch(metricName -> metricName.contains(".kafkaCluster." + kafkaClusterId));
         }
 
