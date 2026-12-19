@@ -18,6 +18,7 @@
 
 package org.apache.flink.connector.kafka.dynamic.source;
 
+import org.apache.flink.api.common.JobID;
 import org.apache.flink.api.common.JobStatus;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.connector.source.Boundedness;
@@ -67,7 +68,6 @@ import org.apache.flink.streaming.api.functions.sink.legacy.RichSinkFunction;
 import org.apache.flink.streaming.connectors.kafka.DynamicKafkaSourceTestHelper;
 import org.apache.flink.streaming.connectors.kafka.KafkaTestBase;
 import org.apache.flink.test.util.MiniClusterWithClientResource;
-import org.apache.flink.test.util.TestUtils;
 import org.apache.flink.testutils.junit.SharedObjectsExtension;
 import org.apache.flink.testutils.junit.SharedReference;
 import org.apache.flink.util.CloseableIterator;
@@ -107,7 +107,6 @@ import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -115,6 +114,7 @@ import java.util.stream.Stream;
 
 import static org.apache.flink.configuration.StateRecoveryOptions.SAVEPOINT_PATH;
 import static org.apache.flink.connector.kafka.dynamic.source.metrics.KafkaClusterMetricGroup.DYNAMIC_KAFKA_SOURCE_METRIC_GROUP;
+import static org.apache.flink.connector.kafka.dynamic.source.metrics.KafkaClusterMetricGroup.KAFKA_CLUSTER_GROUP_NAME;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -823,6 +823,8 @@ class DynamicKafkaSourceITTest {
                 int stage1End =
                         DynamicKafkaSourceTestHelper.produceToKafka(
                                 kafkaClusterIdx, topic, NUM_PARTITIONS, NUM_RECORDS_PER_SPLIT, 0);
+                List<Integer> initialRecords =
+                        IntStream.range(0, stage1End).boxed().collect(Collectors.toList());
                 phase1JobClient =
                         startRetainedRemovedClusterJob(
                                 checkpointConfiguration,
@@ -833,23 +835,37 @@ class DynamicKafkaSourceITTest {
                 waitForCollectedRecords(
                         collectedRecords,
                         phase1JobClient,
-                        stage1End,
+                        initialRecords,
                         "Could not read initial retained-cluster records before removal");
-                assertThat(copyCollectedRecords(collectedRecords))
-                        .containsExactlyInAnyOrderElementsOf(
-                                IntStream.range(0, stage1End).boxed().collect(Collectors.toList()));
 
-                File checkpointBeforeRemoval = waitForCompletedCheckpoint(null);
+                JobID phase1JobId = phase1JobClient.getJobID();
+                String clusterMetricPattern =
+                        Pattern.quote(
+                                "."
+                                        + KAFKA_CLUSTER_GROUP_NAME
+                                        + "."
+                                        + kafkaClusterTestEnvMetadata0.getKafkaClusterId()
+                                        + ".");
+                CommonTestUtils.waitUtil(
+                        () -> reporter.findMetric(phase1JobId, clusterMetricPattern).isPresent(),
+                        Duration.ofSeconds(30),
+                        "Could not observe the original Kafka cluster metrics");
                 writeClusterMetadataToFile(
                         metadataFile, testStreamId, topic, Collections.emptyList());
-                waitForKafkaClusterMetricsToDisappear(
-                        kafkaClusterTestEnvMetadata0.getKafkaClusterId());
-                waitForCompletedCheckpoint(checkpointBeforeRemoval);
+                CommonTestUtils.waitUtil(
+                        () -> reporter.findMetric(phase1JobId, clusterMetricPattern).isEmpty(),
+                        Duration.ofSeconds(30),
+                        "Could not observe removed Kafka cluster metrics disappear");
 
-                phase1JobClient.cancel().get(30, TimeUnit.SECONDS);
+                String retainedCheckpoint =
+                        miniClusterResource
+                                .getMiniCluster()
+                                .triggerCheckpoint(phase1JobId)
+                                .get(30, TimeUnit.SECONDS);
+                cancelAndWaitForJob(phase1JobClient);
                 phase1JobClient = null;
-                // The selected checkpoint can be subsumed before cancellation completes.
-                File retainedCheckpoint = waitForCompletedCheckpoint(null);
+                assertThat(copyCollectedRecords(collectedRecords))
+                        .containsExactlyInAnyOrderElementsOf(initialRecords);
 
                 writeClusterMetadataToFile(
                         metadataFile,
@@ -867,7 +883,7 @@ class DynamicKafkaSourceITTest {
                                 stage1End);
 
                 Configuration restoreConfiguration = new Configuration(checkpointConfiguration);
-                restoreConfiguration.set(SAVEPOINT_PATH, retainedCheckpoint.toURI().toString());
+                restoreConfiguration.set(SAVEPOINT_PATH, retainedCheckpoint);
                 phase2JobClient =
                         startRetainedRemovedClusterJob(
                                 restoreConfiguration,
@@ -875,15 +891,17 @@ class DynamicKafkaSourceITTest {
                                 testStreamId,
                                 collectedRecords,
                                 2);
+                List<Integer> expectedRecords =
+                        IntStream.range(0, stage2End).boxed().collect(Collectors.toList());
                 waitForCollectedRecords(
                         collectedRecords,
                         phase2JobClient,
-                        stage2End,
+                        expectedRecords,
                         "Could not read records after retained cluster re-add and restore");
-
+                cancelAndWaitForJob(phase2JobClient);
+                phase2JobClient = null;
                 assertThat(copyCollectedRecords(collectedRecords))
-                        .containsExactlyInAnyOrderElementsOf(
-                                IntStream.range(0, stage2End).boxed().collect(Collectors.toList()));
+                        .containsExactlyInAnyOrderElementsOf(expectedRecords);
             } finally {
                 cancelJob(phase2JobClient);
                 cancelJob(phase1JobClient);
@@ -1302,7 +1320,6 @@ class DynamicKafkaSourceITTest {
             configuration.set(
                     CheckpointingOptions.EXTERNALIZED_CHECKPOINT_RETENTION,
                     ExternalizedCheckpointRetention.RETAIN_ON_CANCELLATION);
-            configuration.set(CheckpointingOptions.MAX_RETAINED_CHECKPOINTS, 2);
             return configuration;
         }
 
@@ -1316,7 +1333,8 @@ class DynamicKafkaSourceITTest {
             StreamExecutionEnvironment env =
                     StreamExecutionEnvironment.getExecutionEnvironment(configuration);
             env.setParallelism(parallelism);
-            env.enableCheckpointing(100L);
+            // Disable periodic scheduling while allowing manual checkpoints.
+            env.enableCheckpointing(Long.MAX_VALUE);
 
             Properties properties = new Properties();
             properties.setProperty(KafkaSourceOptions.PARTITION_DISCOVERY_INTERVAL_MS.key(), "100");
@@ -1357,7 +1375,7 @@ class DynamicKafkaSourceITTest {
         private void waitForCollectedRecords(
                 SharedReference<List<Integer>> collectedRecords,
                 JobClient jobClient,
-                int expectedCount,
+                List<Integer> expectedRecords,
                 String message)
                 throws Exception {
             CommonTestUtils.waitUtil(
@@ -1367,8 +1385,12 @@ class DynamicKafkaSourceITTest {
                         } catch (Exception exception) {
                             throw new RuntimeException(exception);
                         }
-                        return collectedRecords.applySync(
-                                records -> records.size() >= expectedCount);
+                        List<Integer> records = copyCollectedRecords(collectedRecords);
+                        assertThat(records)
+                                .as(message)
+                                .doesNotHaveDuplicates()
+                                .isSubsetOf(expectedRecords);
+                        return records.size() == expectedRecords.size();
                     },
                     Duration.ofSeconds(30),
                     message);
@@ -1377,13 +1399,6 @@ class DynamicKafkaSourceITTest {
         private List<Integer> copyCollectedRecords(
                 SharedReference<List<Integer>> collectedRecords) {
             return collectedRecords.applySync(ArrayList::new);
-        }
-
-        private void waitForKafkaClusterMetricsToDisappear(String kafkaClusterId) throws Exception {
-            CommonTestUtils.waitUtil(
-                    () -> !hasKafkaClusterMetrics(kafkaClusterId),
-                    Duration.ofSeconds(30),
-                    "Could not observe removed Kafka cluster metrics disappear");
         }
 
         private void waitForOnlyKafkaClusterMetrics(String kafkaClusterId) throws Exception {
@@ -1401,33 +1416,14 @@ class DynamicKafkaSourceITTest {
                     "Could not observe only Kafka cluster metrics for " + kafkaClusterId);
         }
 
-        private boolean hasKafkaClusterMetrics(String kafkaClusterId) {
-            return findKafkaClusterMetrics(reporter).stream()
-                    .anyMatch(metricName -> metricName.contains(".kafkaCluster." + kafkaClusterId));
-        }
-
-        private File waitForCompletedCheckpoint(File previousCheckpoint) throws Exception {
-            AtomicReference<File> completedCheckpoint = new AtomicReference<>();
-            CommonTestUtils.waitUtil(
-                    () -> {
-                        try {
-                            File checkpoint =
-                                    TestUtils.getMostRecentCompletedCheckpoint(
-                                            new File(
-                                                    testDir,
-                                                    "retained-removed-cluster-checkpoints"));
-                            if (checkpoint != null && !checkpoint.equals(previousCheckpoint)) {
-                                completedCheckpoint.set(checkpoint);
-                                return true;
-                            }
-                        } catch (Exception ignored) {
-                            // Checkpoint directory is not populated yet.
-                        }
-                        return false;
-                    },
-                    Duration.ofSeconds(30),
-                    "Could not obtain a completed retained-cluster checkpoint");
-            return completedCheckpoint.get();
+        private void cancelAndWaitForJob(JobClient jobClient) throws Exception {
+            jobClient.cancel().get(30, TimeUnit.SECONDS);
+            miniClusterResource
+                    .getMiniCluster()
+                    .requestJobResult(jobClient.getJobID())
+                    .get(30, TimeUnit.SECONDS);
+            assertThat(jobClient.getJobStatus().get(30, TimeUnit.SECONDS))
+                    .isEqualTo(JobStatus.CANCELED);
         }
 
         private void cancelJob(JobClient jobClient) throws Exception {
