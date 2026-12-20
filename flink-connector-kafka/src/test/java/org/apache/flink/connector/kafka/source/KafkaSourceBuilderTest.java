@@ -17,6 +17,7 @@
 
 package org.apache.flink.connector.kafka.source;
 
+import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
 import org.apache.flink.configuration.ConfigOptions;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.connector.kafka.source.enumerator.subscriber.KafkaSubscriber;
@@ -45,6 +46,22 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Tests for {@link KafkaSourceBuilder}. */
 public class KafkaSourceBuilderTest {
+
+    @Test
+    public void testSetRateLimiterStrategy() throws Exception {
+        final KafkaSource<String> source =
+                getBasicBuilder().setRateLimiterStrategy(RateLimiterStrategy.perSecond(10)).build();
+        assertThat(source).isNotNull();
+        // The strategy must be serializable because the source is shipped to the task managers.
+        org.apache.flink.util.InstantiationUtil.serializeObject(source);
+    }
+
+    @Test
+    public void testNullRateLimiterStrategyRejected() {
+        assertThatThrownBy(() -> getBasicBuilder().setRateLimiterStrategy(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("rateLimiterStrategy");
+    }
 
     @Test
     public void testBuildSourceWithGroupId() {

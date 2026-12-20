@@ -29,6 +29,7 @@ import org.apache.flink.api.connector.source.SourceReader;
 import org.apache.flink.api.connector.source.SourceReaderContext;
 import org.apache.flink.api.connector.source.SplitEnumerator;
 import org.apache.flink.api.connector.source.SplitEnumeratorContext;
+import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
 import org.apache.flink.api.java.typeutils.ResultTypeQueryable;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.connector.base.source.reader.RecordsWithSplitIds;
@@ -114,6 +115,8 @@ public class KafkaSource<OUT>
     private final Properties props;
     // Client rackId callback
     private final SerializableSupplier<String> rackIdSupplier;
+    // Limits the number of records emitted per reader; null means no limit.
+    @Nullable private final RateLimiterStrategy<KafkaPartitionSplit> rateLimiterStrategy;
 
     KafkaSource(
             KafkaSubscriber subscriber,
@@ -122,7 +125,8 @@ public class KafkaSource<OUT>
             Boundedness boundedness,
             KafkaRecordDeserializationSchema<OUT> deserializationSchema,
             Properties props,
-            SerializableSupplier<String> rackIdSupplier) {
+            SerializableSupplier<String> rackIdSupplier,
+            @Nullable RateLimiterStrategy<KafkaPartitionSplit> rateLimiterStrategy) {
         this.subscriber = subscriber;
         this.startingOffsetsInitializer = startingOffsetsInitializer;
         this.stoppingOffsetsInitializer = stoppingOffsetsInitializer;
@@ -130,6 +134,7 @@ public class KafkaSource<OUT>
         this.deserializationSchema = deserializationSchema;
         this.props = props;
         this.rackIdSupplier = rackIdSupplier;
+        this.rateLimiterStrategy = rateLimiterStrategy;
     }
 
     /**
@@ -192,7 +197,8 @@ public class KafkaSource<OUT>
                 recordEmitter,
                 toConfiguration(props),
                 readerContext,
-                kafkaSourceReaderMetrics);
+                kafkaSourceReaderMetrics,
+                rateLimiterStrategy == null ? RateLimiterStrategy.noOp() : rateLimiterStrategy);
     }
 
     @Internal
