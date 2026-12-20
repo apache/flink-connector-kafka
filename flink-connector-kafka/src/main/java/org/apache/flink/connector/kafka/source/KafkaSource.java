@@ -27,6 +27,7 @@ import org.apache.flink.api.connector.source.Boundedness;
 import org.apache.flink.api.connector.source.Source;
 import org.apache.flink.api.connector.source.SourceReader;
 import org.apache.flink.api.connector.source.SourceReaderContext;
+import org.apache.flink.api.connector.source.SourceSplit;
 import org.apache.flink.api.connector.source.SplitEnumerator;
 import org.apache.flink.api.connector.source.SplitEnumeratorContext;
 import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
@@ -115,8 +116,8 @@ public class KafkaSource<OUT>
     private final Properties props;
     // Client rackId callback
     private final SerializableSupplier<String> rackIdSupplier;
-    // Limits the number of records emitted per reader; null means no limit.
-    @Nullable private final RateLimiterStrategy<KafkaPartitionSplit> rateLimiterStrategy;
+    // Limits the number of records emitted per reader.
+    private final RateLimiterStrategy<SourceSplit> rateLimiterStrategy;
 
     KafkaSource(
             KafkaSubscriber subscriber,
@@ -126,7 +127,7 @@ public class KafkaSource<OUT>
             KafkaRecordDeserializationSchema<OUT> deserializationSchema,
             Properties props,
             SerializableSupplier<String> rackIdSupplier,
-            @Nullable RateLimiterStrategy<KafkaPartitionSplit> rateLimiterStrategy) {
+            RateLimiterStrategy<SourceSplit> rateLimiterStrategy) {
         this.subscriber = subscriber;
         this.startingOffsetsInitializer = startingOffsetsInitializer;
         this.stoppingOffsetsInitializer = stoppingOffsetsInitializer;
@@ -198,7 +199,7 @@ public class KafkaSource<OUT>
                 toConfiguration(props),
                 readerContext,
                 kafkaSourceReaderMetrics,
-                rateLimiterStrategy == null ? RateLimiterStrategy.noOp() : rateLimiterStrategy);
+                castRateLimiterStrategy());
     }
 
     @Internal
@@ -253,6 +254,19 @@ public class KafkaSource<OUT>
         Configuration config = new Configuration();
         props.stringPropertyNames().forEach(key -> config.setString(key, props.getProperty(key)));
         return config;
+    }
+
+    // The limiter never inspects the split, so a strategy typed on SourceSplit serves any split
+    // type.
+    @SuppressWarnings("unchecked")
+    private RateLimiterStrategy<KafkaPartitionSplit> castRateLimiterStrategy() {
+        return (RateLimiterStrategy<KafkaPartitionSplit>)
+                (RateLimiterStrategy<?>) rateLimiterStrategy;
+    }
+
+    @VisibleForTesting
+    RateLimiterStrategy<SourceSplit> getRateLimiterStrategy() {
+        return rateLimiterStrategy;
     }
 
     @VisibleForTesting

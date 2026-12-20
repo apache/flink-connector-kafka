@@ -21,6 +21,7 @@ package org.apache.flink.connector.kafka.source;
 import org.apache.flink.annotation.PublicEvolving;
 import org.apache.flink.api.common.serialization.DeserializationSchema;
 import org.apache.flink.api.connector.source.Boundedness;
+import org.apache.flink.api.connector.source.SourceSplit;
 import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.NoStoppingOffsetsInitializer;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
@@ -28,7 +29,6 @@ import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsIni
 import org.apache.flink.connector.kafka.source.enumerator.metadata.TopicMetadataSettable;
 import org.apache.flink.connector.kafka.source.enumerator.subscriber.KafkaSubscriber;
 import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
-import org.apache.flink.connector.kafka.source.split.KafkaPartitionSplit;
 import org.apache.flink.util.function.SerializableSupplier;
 
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -110,7 +110,7 @@ public class KafkaSourceBuilder<OUT> {
     protected Properties props;
     // Client rackId supplier
     private SerializableSupplier<String> rackIdSupplier;
-    private RateLimiterStrategy<KafkaPartitionSplit> rateLimiterStrategy;
+    private RateLimiterStrategy<SourceSplit> rateLimiterStrategy;
 
     KafkaSourceBuilder() {
         this.subscriber = null;
@@ -120,6 +120,7 @@ public class KafkaSourceBuilder<OUT> {
         this.deserializationSchema = null;
         this.props = new Properties();
         this.rackIdSupplier = null;
+        this.rateLimiterStrategy = RateLimiterStrategy.noOp();
     }
 
     /**
@@ -454,7 +455,7 @@ public class KafkaSourceBuilder<OUT> {
      * @return this KafkaSourceBuilder.
      */
     public KafkaSourceBuilder<OUT> setRateLimiterStrategy(
-            RateLimiterStrategy<KafkaPartitionSplit> rateLimiterStrategy) {
+            RateLimiterStrategy<SourceSplit> rateLimiterStrategy) {
         this.rateLimiterStrategy = checkNotNull(rateLimiterStrategy, "rateLimiterStrategy");
         return this;
     }
