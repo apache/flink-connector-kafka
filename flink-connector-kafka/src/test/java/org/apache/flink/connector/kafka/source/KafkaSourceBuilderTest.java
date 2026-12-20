@@ -17,6 +17,8 @@
 
 package org.apache.flink.connector.kafka.source;
 
+import org.apache.flink.api.connector.source.SourceSplit;
+import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
 import org.apache.flink.configuration.ConfigOptions;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.connector.kafka.source.enumerator.subscriber.KafkaSubscriber;
@@ -37,6 +39,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -45,6 +48,23 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Tests for {@link KafkaSourceBuilder}. */
 public class KafkaSourceBuilderTest {
+
+    private static final RateLimiterStrategy<SourceSplit> CUSTOM_RATE_LIMITER_STRATEGY =
+            parallelism -> splits -> CompletableFuture.completedFuture(null);
+
+    @Test
+    public void testRateLimiterStrategyDefaultsToNoOp() {
+        assertThat(getBasicBuilder().build().getRateLimiterStrategy())
+                .isNotNull()
+                .isNotSameAs(CUSTOM_RATE_LIMITER_STRATEGY);
+    }
+
+    @Test
+    public void testSetRateLimiterStrategy() {
+        final KafkaSource<String> source =
+                getBasicBuilder().setRateLimiterStrategy(CUSTOM_RATE_LIMITER_STRATEGY).build();
+        assertThat(source.getRateLimiterStrategy()).isSameAs(CUSTOM_RATE_LIMITER_STRATEGY);
+    }
 
     @Test
     public void testBuildSourceWithGroupId() {

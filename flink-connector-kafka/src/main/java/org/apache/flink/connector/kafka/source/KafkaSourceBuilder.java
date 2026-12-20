@@ -21,6 +21,8 @@ package org.apache.flink.connector.kafka.source;
 import org.apache.flink.annotation.PublicEvolving;
 import org.apache.flink.api.common.serialization.DeserializationSchema;
 import org.apache.flink.api.connector.source.Boundedness;
+import org.apache.flink.api.connector.source.SourceSplit;
+import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.NoStoppingOffsetsInitializer;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializerValidator;
@@ -108,6 +110,7 @@ public class KafkaSourceBuilder<OUT> {
     protected Properties props;
     // Client rackId supplier
     private SerializableSupplier<String> rackIdSupplier;
+    private RateLimiterStrategy<SourceSplit> rateLimiterStrategy;
 
     KafkaSourceBuilder() {
         this.subscriber = null;
@@ -117,6 +120,7 @@ public class KafkaSourceBuilder<OUT> {
         this.deserializationSchema = null;
         this.props = new Properties();
         this.rackIdSupplier = null;
+        this.rateLimiterStrategy = RateLimiterStrategy.noOp();
     }
 
     /**
@@ -438,6 +442,25 @@ public class KafkaSourceBuilder<OUT> {
     }
 
     /**
+     * Sets the strategy used to limit the rate at which each source reader emits records. The
+     * limiter is applied by the {@code SourceReaderBase} when it hands records to the downstream
+     * operator, and it is created once per parallel reader, so {@link
+     * RateLimiterStrategy#perSecond(double)} is a per-subtask rate. By default the rate is not
+     * limited.
+     *
+     * <p>The limit throttles emission rather than fetching, so the source may still prefetch up to
+     * the capacity of its element queue.
+     *
+     * @param rateLimiterStrategy the strategy that creates the rate limiter of each reader.
+     * @return this KafkaSourceBuilder.
+     */
+    public KafkaSourceBuilder<OUT> setRateLimiterStrategy(
+            RateLimiterStrategy<SourceSplit> rateLimiterStrategy) {
+        this.rateLimiterStrategy = checkNotNull(rateLimiterStrategy, "rateLimiterStrategy");
+        return this;
+    }
+
+    /**
      * Build the {@link KafkaSource}.
      *
      * @return a KafkaSource with the settings made for this builder.
@@ -452,7 +475,8 @@ public class KafkaSourceBuilder<OUT> {
                 boundedness,
                 deserializationSchema,
                 props,
-                rackIdSupplier);
+                rackIdSupplier,
+                rateLimiterStrategy);
     }
 
     // ------------- private helpers  --------------
