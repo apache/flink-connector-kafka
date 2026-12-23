@@ -201,6 +201,18 @@ under the License.
 			<groupId>org.apache.flink</groupId>
 			<artifactId>flink-test-utils-junit</artifactId>
 			<scope>test</scope>
+			<exclusions>
+				<!-- The binding for SLF4J 2, from Flink 2.4 on. It doesn't work with slf4j-api 1.7. -->
+				<exclusion>
+					<groupId>org.apache.logging.log4j</groupId>
+					<artifactId>log4j-slf4j2-impl</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<dependency>
+			<groupId>org.apache.logging.log4j</groupId>
+			<artifactId>log4j-slf4j-impl</artifactId>
+			<scope>test</scope>
 		</dependency>
 		<dependency>
 			<groupId>org.apache.flink</groupId>
@@ -413,7 +425,7 @@ under the License.
 						</goals>
 						<phase>verify</phase>
 						<configuration>
-							<ignoredUnusedDeclaredDependencies>org.apache.flink:flink-csv,org.apache.flink:flink-table-planner_${scala.binary.version}
+							<ignoredUnusedDeclaredDependencies>org.apache.flink:flink-csv,org.apache.flink:flink-table-planner_${scala.binary.version},org.apache.logging.log4j:log4j-slf4j-impl
 							</ignoredUnusedDeclaredDependencies>
 						</configuration>
 					</execution>
