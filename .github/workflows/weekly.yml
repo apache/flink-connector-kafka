@@ -32,25 +32,25 @@ jobs:
       matrix:
         # Release lines run a single JDK to stay under the ASF limit of 20 concurrent jobs.
         flink_branches: &flink_branches_matrix [{
-          flink: 2.2-SNAPSHOT,
-          branch: main
-        }, {
           flink: 2.3-SNAPSHOT,
           branch: main
         }, {
-          flink: 2.2.1,
-          branch: v5.0,
+          flink: 2.4-SNAPSHOT,
+          branch: main
+        }, {
+          flink: '2.4',
+          branch: v5.1,
           jdk: '17'
         }, {
-          flink: 2.1.3,
-          branch: v5.0,
+          flink: '2.3',
+          branch: v5.1,
           jdk: '17'
         }, {
-          flink: 2.0.2,
-          branch: v4.0,
+          flink: '2.2',
+          branch: v5.1,
           jdk: '17'
         }, {
-          flink: 1.20.5,
+          flink: '1.20',
           branch: v3.4,
           jdk: '11'
         }]
