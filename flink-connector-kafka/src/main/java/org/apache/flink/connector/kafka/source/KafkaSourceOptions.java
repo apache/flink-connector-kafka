@@ -77,6 +77,17 @@ public class KafkaSourceOptions {
                     .withDescription(
                             "Whether to verify topic id during runtime and fail if the topic is missing or recreated");
 
+    public static final ConfigOption<String> SPLIT_ASSIGNMENT_STRATEGY =
+            ConfigOptions.key("split-assignment-strategy")
+                    .stringType()
+                    .defaultValue("hash")
+                    .withDescription(
+                            "Strategy used to choose the reader that owns a Kafka partition split."
+                                    + " 'hash' (default) keeps the topic-hash owner formula;"
+                                    + " 'balanced' sorts partitions by topic and partition and"
+                                    + " assigns them to readers round-robin, fixing multi-topic"
+                                    + " hash skew.");
+
     @SuppressWarnings("unchecked")
     public static <T> T getOption(
             Properties props, ConfigOption<?> configOption, Function<String, T> parser) {

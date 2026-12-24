@@ -66,6 +66,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.apache.flink.connector.kafka.source.KafkaSourceOptions.SPLIT_ASSIGNMENT_STRATEGY;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.DELIVERY_GUARANTEE;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.KEY_FIELDS;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.KEY_FIELDS_PREFIX;
@@ -92,6 +93,7 @@ import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOp
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.PROPERTIES_PREFIX;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.StartupOptions;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.autoCompleteSchemaRegistrySubject;
+import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.configureSplitAssignment;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.createKeyFormatProjection;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.createValueFormatProjection;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.getBoundedOptions;
@@ -159,6 +161,7 @@ public class KafkaDynamicTableFactory
         options.add(SCAN_PARALLELISM);
         options.add(TRANSACTION_NAMING_STRATEGY);
         options.add(SCAN_TOPIC_INTEGRITY_CHECK_ENABLED);
+        options.add(SPLIT_ASSIGNMENT_STRATEGY);
         return options;
     }
 
@@ -173,6 +176,7 @@ public class KafkaDynamicTableFactory
                         SCAN_STARTUP_SPECIFIC_OFFSETS,
                         SCAN_TOPIC_PARTITION_DISCOVERY,
                         SCAN_TOPIC_INTEGRITY_CHECK_ENABLED,
+                        SPLIT_ASSIGNMENT_STRATEGY,
                         SCAN_STARTUP_TIMESTAMP_MILLIS,
                         SCAN_PARALLELISM,
                         SINK_PARTITIONER,
@@ -216,6 +220,8 @@ public class KafkaDynamicTableFactory
         properties.setProperty(
                 KafkaSourceOptions.PARTITION_DISCOVERY_INTERVAL_MS.key(),
                 Long.toString(partitionDiscoveryInterval.toMillis()));
+
+        configureSplitAssignment(tableOptions, properties);
 
         final DataType physicalDataType = context.getPhysicalRowDataType();
 

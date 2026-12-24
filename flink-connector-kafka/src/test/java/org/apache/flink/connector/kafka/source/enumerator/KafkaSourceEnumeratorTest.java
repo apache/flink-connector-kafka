@@ -432,8 +432,14 @@ public class KafkaSourceEnumeratorTest {
                     context, enumerator, offsetsInitializer.getOffsetsInitializer());
 
             // READER2 not yet assigned
-            final Set<KafkaPartitionSplit> unassignedSplits =
-                    enumerator.getPendingPartitionSplitAssignment().get(READER2);
+            final List<KafkaPartitionSplit> unassignedSplits =
+                    enumerator.getPendingSplitsByPartition().values().stream()
+                            .filter(
+                                    split ->
+                                            KafkaSourceEnumerator.getSplitOwner(
+                                                            split.getTopicPartition(), NUM_SUBTASKS)
+                                                    == READER2)
+                            .collect(Collectors.toList());
             assertThat(enumerator.snapshotState(1L).unassignedSplits())
                     .containsExactlyInAnyOrderElementsOf(unassignedSplits);
 
@@ -502,8 +508,12 @@ public class KafkaSourceEnumeratorTest {
             assertThat(context2.getSplitsAssignmentSequence()).isEmpty();
 
             registerReader(context2, enumerator, READER1);
+            assertThat(context2.getSplitsAssignmentSequence()).isEmpty();
+
+            registerReader(context2, enumerator, READER2);
+            assertThat(context2.getSplitsAssignmentSequence()).hasSize(1);
             verifyLastReadersAssignments(
-                    context2, Collections.singleton(READER1), PRE_EXISTING_TOPICS, 1);
+                    context2, Set.of(READER1, READER2), PRE_EXISTING_TOPICS, 1);
         }
     }
 
@@ -1024,8 +1034,7 @@ public class KafkaSourceEnumeratorTest {
             Set<KafkaPartitionSplit> restoredAssignedSplits,
             boolean initialDiscoveryFinished)
             throws Throwable {
-        try (RecordingSplitEnumeratorContext context =
-                        new RecordingSplitEnumeratorContext(NUM_SUBTASKS);
+        try (RecordingSplitEnumeratorContext context = new RecordingSplitEnumeratorContext(2);
                 KafkaSourceEnumerator enumerator =
                         createEnumerator(
                                 context,
@@ -1042,12 +1051,15 @@ public class KafkaSourceEnumeratorTest {
             // A reader that registers before the discovery callback returns.
             registerReader(context, enumerator, READER0);
             runOneTimePartitionDiscovery(context);
+            if (!restoredAssignedSplits.isEmpty()) {
+                assertThat(context.events).isEmpty();
+            }
             // A reader that registers after it.
             registerReader(context, enumerator, READER1);
 
             assertThat(context.events)
                     .as("Each reader is told exactly once that the input ended, nothing else")
-                    .containsExactly(
+                    .containsExactlyInAnyOrder(
                             "signalNoMoreSplits:" + READER0, "signalNoMoreSplits:" + READER1);
         }
     }
@@ -1123,8 +1135,7 @@ public class KafkaSourceEnumeratorTest {
                         .collect(Collectors.toSet());
         assertThat(restoredAssignedSplits).isNotEmpty();
 
-        try (RecordingSplitEnumeratorContext context =
-                        new RecordingSplitEnumeratorContext(NUM_SUBTASKS);
+        try (RecordingSplitEnumeratorContext context = new RecordingSplitEnumeratorContext(1);
                 KafkaSourceEnumerator enumerator =
                         createEnumerator(
                                 context,

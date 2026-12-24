@@ -646,6 +646,67 @@ class KafkaDynamicTableFactoryTest {
     }
 
     @Test
+    void testTableSourceSplitAssignmentStrategy() {
+        final String key = KafkaSourceOptions.SPLIT_ASSIGNMENT_STRATEGY.key();
+        final KafkaDynamicSource defaultSource =
+                (KafkaDynamicSource) createTableSource(SCHEMA, getBasicSourceOptions());
+        assertThat(defaultSource.properties).doesNotContainKey(key);
+
+        final KafkaDynamicSource balancedSource =
+                (KafkaDynamicSource)
+                        createTableSource(
+                                SCHEMA,
+                                getModifiedOptions(
+                                        getBasicSourceOptions(), o -> o.put(key, "BALANCED")));
+        assertThat(balancedSource.properties.getProperty(key)).isEqualTo("balanced");
+
+        // the table option wins over a raw properties.* entry
+        final KafkaDynamicSource overriddenSource =
+                (KafkaDynamicSource)
+                        createTableSource(
+                                SCHEMA,
+                                getModifiedOptions(
+                                        getBasicSourceOptions(),
+                                        o -> {
+                                            o.put(PROPERTIES_PREFIX + key, "balanced");
+                                            o.put(key, "hash");
+                                        }));
+        assertThat(overriddenSource.properties.getProperty(key)).isEqualTo("hash");
+
+        // an absent table option keeps a value passed through the properties.* prefix
+        final KafkaDynamicSource passthroughSource =
+                (KafkaDynamicSource)
+                        createTableSource(
+                                SCHEMA,
+                                getModifiedOptions(
+                                        getBasicSourceOptions(),
+                                        o -> o.put(PROPERTIES_PREFIX + key, "balanced")));
+        assertThat(passthroughSource.properties.getProperty(key)).isEqualTo("balanced");
+
+        assertThatThrownBy(
+                        () ->
+                                createTableSource(
+                                        SCHEMA,
+                                        getModifiedOptions(
+                                                getBasicSourceOptions(),
+                                                o -> o.put(key, "unknown"))))
+                .satisfies(
+                        anyCauseMatches(
+                                ValidationException.class, "Invalid 'split-assignment-strategy'"));
+        assertThatThrownBy(
+                        () ->
+                                createTableSource(
+                                        SCHEMA,
+                                        getModifiedOptions(
+                                                getBasicSourceOptions(),
+                                                o -> o.put(PROPERTIES_PREFIX + key, "unknown"))))
+                .satisfies(
+                        anyCauseMatches(
+                                ValidationException.class,
+                                "Invalid 'properties.split-assignment-strategy'"));
+    }
+
+    @Test
     void testBoundedSpecificOffsetsValidate() {
         final Map<String, String> modifiedOptions =
                 getModifiedOptions(
