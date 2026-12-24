@@ -218,6 +218,8 @@ Kafka Source 支持流式和批式两种运行模式。默认情况下，KafkaSo
   请参阅下面的<a href="#dynamic-partition-discovery">动态分区检查</a>一节
 - ```register.consumer.metrics``` 指定是否在 Flink 中注册 Kafka Consumer 的指标
 - ```commit.offsets.on.checkpoint``` 指定是否在进行 checkpoint 时将消费位点提交至 Kafka broker
+- ```scan.split-assigner``` 决定如何将 Kafka 分区分配给 reader。默认的 ```hash``` 沿用基于 topic 哈希值的分配规则。```round-robin``` 将每批分区按 topic 名和分区编号排序，再轮询分配给 reader。
+  详见下面的<a href="#split-assignment">分区分配</a>一节。
 - ```poll.timeout.ms``` 指定 Kafka Consumer 单次 poll 等待数据的最长时间（毫秒），默认为 10 秒。
   减小该值可以让空闲的 Source 更快地响应分片变更，但 poll 会更频繁
 - ```scan.topic-integrity-check.enabled``` 指定是否在运行时校验订阅 Topic 的 id，并在 Topic 缺失或被重建时使作业失败。
@@ -252,6 +254,33 @@ KafkaSource.builder() \
 {{< hint warning >}}
 分区检查间隔默认为5分钟。需要显式地设置分区检查间隔为非正数才能关闭此功能。
 {{< /hint >}}
+
+<a name="split-assignment"></a>
+
+### 分区分配
+
+Kafka source 的枚举器按 `scan.split-assigner` 将 Kafka 分区分配给各个 reader，可选两种策略：
+
+- `hash`（默认）：每个 topic 根据 topic 名的哈希值确定起始 reader，再把该 topic 的分区依次分配给后续的 reader。单个 topic 内的分区分布均匀，但各 topic 的起始 reader 相互独立。读取多个 topic 时，不同 topic 的分区可能集中到同一批 reader 上，其余 reader 空闲，即使各 topic 的分区数相同也是如此。
+- `round-robin`：每批分区按 topic 名和分区编号排序后，依次轮流分配给所有 reader。各 reader 分到的分区总数均衡，同一批中每个 topic 的分区也分布均匀。
+
+读取多个 topic 时，建议使用 `round-robin`：
+
+```java
+KafkaSource.builder()
+    .setTopics("topic-1", "topic-2", "topic-3")
+    .setProperty("scan.split-assigner", "round-robin")
+    ...
+```
+
+从 checkpoint 恢复时，reader 会把恢复出的分片上报给枚举器，所有 reader 注册后由枚举器统一分配：
+
+- 并行度和生效的 `scan.split-assigner` 都没有变化时，每个分区仍由原来的 reader 消费。
+- 任一项发生变化，或者从不含归属信息的旧 checkpoint 恢复并使用 `round-robin` 时，按当前策略重新分配。
+
+重新分配后，各分区从恢复出的消费位置继续读取。
+
+枚举器无需等待首次分区发现即可分配恢复出的分片。暂不支持移除分区。
 
 ### Topic 完整性检查
 如果某个订阅的 Topic 被删除后又以相同的名称重建，Kafka Source 默认会像什么都没发生一样，继续从新的 Topic 静默地消费数据，
@@ -681,7 +710,6 @@ Flink 通过 Kafka 连接器提供了一流的支持，可以对 Kerberos 配置
 ### UnknownTopicOrPartitionException
 
 导致此错误的一个可能原因是正在进行新的 leader 选举，例如在重新启动 Kafka broker 之后或期间。这是一个可重试的异常，因此 Flink job 应该能够重启并恢复正常运行。也可以通过更改 producer 设置中的 `retries` 属性来规避。但是，这可能会导致重新排序消息，反过来可以通过将 `max.in.flight.requests.per.connection` 设置为 1 来避免不需要的消息。
-
 
 ### ProducerFencedException
 

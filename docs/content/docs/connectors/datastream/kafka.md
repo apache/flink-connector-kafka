@@ -228,6 +228,8 @@ KafkaSource has following options for configuration:
 - ```register.consumer.metrics``` specifies whether to register metrics of KafkaConsumer in Flink
 metric group
 - ```commit.offsets.on.checkpoint``` specifies whether to commit consuming offsets to Kafka brokers on checkpoint
+- ```scan.split-assigner``` controls how Kafka partitions are assigned to readers. The default, ```hash```, uses the existing topic hash formula. ```round-robin``` sorts each batch of partitions by topic name and partition number and assigns them round-robin.
+  See <a href="#split-assignment">Split Assignment</a> below for more details.
 - ```poll.timeout.ms``` defines the maximum time in milliseconds the Kafka consumer blocks in a
   single poll while waiting for records, 10 seconds by default. Lowering it makes an idle source
   react faster to split changes, at the cost of polling more often
@@ -279,6 +281,31 @@ KafkaSource.builder() \
 {{< hint warning >}}
 The partition discovery interval is 5 minutes by default. To **disable** this feature, you need to explicitly set the partition discovery interval to a non-positive value.
 {{< /hint >}}
+
+### Split Assignment
+
+The enumerator of the Kafka source assigns Kafka partitions to readers with the strategy set by `scan.split-assigner`:
+
+- `hash` (default): each topic gets a start reader derived from the hash of the topic name, and its partitions are assigned to the readers that follow. The partitions of a single topic are spread evenly, but the start readers of different topics are chosen independently. When a source reads multiple topics, partitions of different topics can concentrate on the same readers while other readers stay idle, even if all topics have the same number of partitions.
+- `round-robin`: each batch of partitions is sorted by topic name and partition number and assigned to all readers in turn. The total number of partitions per reader is balanced, and within a batch the partitions of each topic are also spread evenly.
+
+When a source reads multiple topics, `round-robin` is recommended:
+
+```java
+KafkaSource.builder()
+    .setTopics("topic-1", "topic-2", "topic-3")
+    .setProperty("scan.split-assigner", "round-robin")
+    ...
+```
+
+On recovery from a checkpoint, the readers report their restored splits to the enumerator, which assigns them once all readers have registered:
+
+- If neither the parallelism nor the effective `scan.split-assigner` has changed, each partition stays with its original reader.
+- If either has changed, or when restoring with `round-robin` from an older checkpoint without owner information, the partitions are reassigned with the current strategy.
+
+Reassigned partitions resume from their restored offsets.
+
+The enumerator assigns restored splits without waiting for the first partition discovery. Partition removal is not supported.
 
 ### Topic Integrity Check
 If a subscribed topic is deleted and later recreated with the same name, the Kafka source would by

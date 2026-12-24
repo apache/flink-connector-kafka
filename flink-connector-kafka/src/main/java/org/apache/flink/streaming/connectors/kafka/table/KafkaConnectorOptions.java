@@ -205,6 +205,12 @@ public class KafkaConnectorOptions {
                                     + "if a topic is missing or was recreated. The check is repeated periodically "
                                     + "only if topic partition discovery is enabled.");
 
+    public static final ConfigOption<SplitAssignerType> SCAN_SPLIT_ASSIGNER =
+            ConfigOptions.key("scan.split-assigner")
+                    .enumType(SplitAssignerType.class)
+                    .defaultValue(SplitAssignerType.HASH)
+                    .withDescription("The split assigner for Kafka partition splits.");
+
     // --------------------------------------------------------------------------------------------
     // Sink specific options
     // --------------------------------------------------------------------------------------------
@@ -373,6 +379,45 @@ public class KafkaConnectorOptions {
         private final InlineElement description;
 
         ScanBoundedMode(String value, InlineElement description) {
+            this.value = value;
+            this.description = description;
+        }
+
+        @Override
+        public String toString() {
+            return value;
+        }
+
+        @Override
+        public InlineElement getDescription() {
+            return description;
+        }
+    }
+
+    /** Assigner type for assigning splits to source readers, see {@link #SCAN_SPLIT_ASSIGNER}. */
+    public enum SplitAssignerType implements DescribedEnum {
+        HASH(
+                "hash",
+                text(
+                        "Assigns the partitions of each topic round-robin, starting from a reader"
+                                + " derived from the topic name hash. The partitions of one topic"
+                                + " are spread evenly, but the number of partitions per reader"
+                                + " can be uneven across multiple topics.")),
+        ROUND_ROBIN(
+                "round-robin",
+                text(
+                        "Sorts each batch of partitions by topic name and partition number and"
+                                + " assigns them round-robin across all readers. The total number"
+                                + " of partitions per reader stays balanced, and within a batch the"
+                                + " partitions of each topic are spread evenly. Recommended when"
+                                + " reading multiple topics. On recovery, stored owners are reused"
+                                + " while the parallelism is unchanged; changing the parallelism"
+                                + " or assigner reassigns restored partitions."));
+
+        private final String value;
+        private final InlineElement description;
+
+        SplitAssignerType(String value, InlineElement description) {
             this.value = value;
             this.description = description;
         }

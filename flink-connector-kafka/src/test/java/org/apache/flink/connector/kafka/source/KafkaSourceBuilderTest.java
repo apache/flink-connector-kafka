@@ -349,6 +349,19 @@ public class KafkaSourceBuilderTest {
                         "Topic integrity check is not supported for non TopicMetadataSettable subscriber");
     }
 
+    @Test
+    public void testInvalidSplitAssignerFailsOnBuild() {
+        assertThatThrownBy(
+                        () ->
+                                getBasicBuilder()
+                                        .setProperty(
+                                                KafkaSourceOptions.SPLIT_ASSIGNER.key(), "unknown")
+                                        .build())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("unknown")
+                .hasMessageContaining(KafkaSourceOptions.SPLIT_ASSIGNER.key());
+    }
+
     private KafkaSourceBuilder<String> getBasicBuilder() {
         return new KafkaSourceBuilder<String>()
                 .setBootstrapServers("testServer")

@@ -400,6 +400,20 @@ Connector Options
       <td>Whether to verify the id of the subscribed topics during runtime and fail the job if a topic is missing or was recreated. The check is performed on startup and, if <code>scan.topic-partition-discovery.interval</code> is enabled, on every discovery interval.</td>
     </tr>
     <tr>
+      <td><h5>scan.split-assigner</h5></td>
+      <td>optional</td>
+      <td>yes</td>
+      <td style="word-wrap: break-word;">'hash'</td>
+      <td>Enum</td>
+      <td>Strategy used to choose the source reader that owns each Kafka partition. Valid values are
+      <ul>
+        <li><code>hash</code>: the default. The start reader is derived from the topic hash and partitions of a topic are assigned round-robin from it. The number of partitions per reader can be uneven across multiple topics.</li>
+        <li><code>round-robin</code>: sort each batch of partitions by topic name and partition number and assign them round-robin.</li>
+      </ul>
+      On recovery from a checkpoint, partitions keep their original reader when the parallelism and the effective <code>scan.split-assigner</code> are unchanged. If either changes, or when restoring from an older checkpoint without owner information to <code>round-robin</code>, the enumerator reassigns partitions with the current strategy once all readers have registered, without waiting for the first partition discovery. Reassignment preserves the restored offsets. See <a href="#source-split-assignment">Source Split Assignment</a> for how to choose a strategy.
+      </td>
+    </tr>
+    <tr>
       <td><h5>scan.parallelism</h5></td>
       <td>optional</td>
       <td>no</td>
@@ -582,6 +596,33 @@ To allow the consumer to discover dynamically created topics after the job start
 Please refer to [Kafka DataStream Connector documentation]({{< ref "docs/connectors/datastream/kafka" >}}#kafka-consumers-topic-and-partition-discovery) for more about topic and partition discovery.
 
 Note that topic list and topic pattern only work in sources. In sinks, Flink currently only supports a single topic.
+
+### Source Split Assignment
+
+The enumerator of the Kafka source assigns Kafka partitions to readers with the strategy set by `scan.split-assigner`:
+
+- `hash` (default): each topic gets a start reader derived from the hash of the topic name, and its partitions are assigned to the readers that follow. The partitions of a single topic are spread evenly, but the start readers of different topics are chosen independently. When a source reads multiple topics, partitions of different topics can concentrate on the same readers while other readers stay idle, even if all topics have the same number of partitions.
+- `round-robin`: each batch of partitions is sorted by topic name and partition number and assigned to all readers in turn. The total number of partitions per reader is balanced, and within a batch the partitions of each topic are also spread evenly.
+
+When a source reads multiple topics, `round-robin` is recommended:
+
+```sql
+CREATE TABLE KafkaTable (
+  ...
+) WITH (
+  'connector' = 'kafka',
+  'topic' = 'topic-1;topic-2;topic-3',
+  'scan.split-assigner' = 'round-robin',
+  ...
+);
+```
+
+On recovery from a checkpoint, the readers report their restored splits to the enumerator, which assigns them once all readers have registered:
+
+- If neither the parallelism nor the effective `scan.split-assigner` has changed, each partition stays with its original reader.
+- If either has changed, or when restoring with `round-robin` from an older checkpoint without owner information, the partitions are reassigned with the current strategy.
+
+Reassigned partitions resume from their restored offsets.
 
 ### Start Reading Position
 

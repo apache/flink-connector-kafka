@@ -26,12 +26,15 @@ import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.kafka.sink.KafkaPartitioner;
 import org.apache.flink.connector.kafka.source.KafkaPropertiesUtil;
+import org.apache.flink.connector.kafka.source.KafkaSourceOptions;
+import org.apache.flink.connector.kafka.source.enumerator.KafkaSplitAssignerType;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.streaming.connectors.kafka.config.BoundedMode;
 import org.apache.flink.streaming.connectors.kafka.config.StartupMode;
 import org.apache.flink.streaming.connectors.kafka.partitioner.FlinkFixedPartitioner;
 import org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.ScanBoundedMode;
 import org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.ScanStartupMode;
+import org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SplitAssignerType;
 import org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.ValueFieldsStrategy;
 import org.apache.flink.table.api.TableException;
 import org.apache.flink.table.api.ValidationException;
@@ -66,6 +69,7 @@ import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOp
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_BOUNDED_MODE;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_BOUNDED_SPECIFIC_OFFSETS;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_BOUNDED_TIMESTAMP_MILLIS;
+import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_SPLIT_ASSIGNER;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_STARTUP_MODE;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_STARTUP_SPECIFIC_OFFSETS;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_STARTUP_TIMESTAMP_MILLIS;
@@ -390,6 +394,29 @@ class KafkaConnectorOptionsUtil {
             default:
                 throw new TableException(
                         "Unsupported bounded mode. Validator should have checked that.");
+        }
+    }
+
+    /**
+     * Writes the split assigner into the source properties. The table option {@code
+     * scan.split-assigner} overrides a value passed through {@code properties.scan.split-assigner}.
+     */
+    public static void configureSplitAssigner(ReadableConfig tableOptions, Properties properties) {
+        final String key = KafkaSourceOptions.SPLIT_ASSIGNER.key();
+        final Optional<SplitAssignerType> assigner = tableOptions.getOptional(SCAN_SPLIT_ASSIGNER);
+        if (assigner.isPresent()) {
+            properties.setProperty(key, assigner.get().toString());
+            return;
+        }
+        if (!properties.containsKey(key)) {
+            return;
+        }
+        try {
+            properties.setProperty(
+                    key, KafkaSplitAssignerType.fromProperties(properties).toString());
+        } catch (IllegalArgumentException e) {
+            throw new ValidationException(
+                    "Invalid '" + PROPERTIES_PREFIX + key + "'. " + e.getMessage(), e);
         }
     }
 

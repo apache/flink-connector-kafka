@@ -646,6 +646,89 @@ class KafkaDynamicTableFactoryTest {
     }
 
     @Test
+    void testTableSourceSplitAssigner() {
+        final String key = KafkaSourceOptions.SPLIT_ASSIGNER.key();
+        final KafkaDynamicSource defaultSource =
+                (KafkaDynamicSource) createTableSource(SCHEMA, getBasicSourceOptions());
+        assertThat(defaultSource.properties).doesNotContainKey(key);
+
+        final KafkaDynamicSource roundRobinSource =
+                (KafkaDynamicSource)
+                        createTableSource(
+                                SCHEMA,
+                                getModifiedOptions(
+                                        getBasicSourceOptions(), o -> o.put(key, "ROUND-ROBIN")));
+        assertThat(roundRobinSource.properties.getProperty(key)).isEqualTo("round-robin");
+
+        // the table option wins over a raw properties.* entry
+        final KafkaDynamicSource overriddenSource =
+                (KafkaDynamicSource)
+                        createTableSource(
+                                SCHEMA,
+                                getModifiedOptions(
+                                        getBasicSourceOptions(),
+                                        o -> {
+                                            o.put(PROPERTIES_PREFIX + key, "round-robin");
+                                            o.put(key, "hash");
+                                        }));
+        assertThat(overriddenSource.properties.getProperty(key)).isEqualTo("hash");
+
+        // an absent table option keeps a value passed through the properties.* prefix
+        final KafkaDynamicSource passthroughSource =
+                (KafkaDynamicSource)
+                        createTableSource(
+                                SCHEMA,
+                                getModifiedOptions(
+                                        getBasicSourceOptions(),
+                                        o -> o.put(PROPERTIES_PREFIX + key, "round-robin")));
+        assertThat(passthroughSource.properties.getProperty(key)).isEqualTo("round-robin");
+
+        assertThatThrownBy(
+                        () ->
+                                createTableSource(
+                                        SCHEMA,
+                                        getModifiedOptions(
+                                                getBasicSourceOptions(),
+                                                o -> o.put(key, "unknown"))))
+                .satisfies(
+                        anyCauseMatches(
+                                ValidationException.class,
+                                "Invalid value for option 'scan.split-assigner'"));
+        assertThatThrownBy(
+                        () ->
+                                createTableSource(
+                                        SCHEMA,
+                                        getModifiedOptions(
+                                                getBasicSourceOptions(),
+                                                o -> o.put(PROPERTIES_PREFIX + key, "unknown"))))
+                .satisfies(
+                        anyCauseMatches(
+                                ValidationException.class,
+                                "Invalid 'properties.scan.split-assigner'"));
+        assertThatThrownBy(
+                        () ->
+                                createTableSource(
+                                        SCHEMA,
+                                        getModifiedOptions(
+                                                getBasicSourceOptions(), o -> o.put(key, "   "))))
+                .satisfies(
+                        anyCauseMatches(
+                                ValidationException.class,
+                                "Invalid value for option 'scan.split-assigner'"));
+        assertThatThrownBy(
+                        () ->
+                                createTableSource(
+                                        SCHEMA,
+                                        getModifiedOptions(
+                                                getBasicSourceOptions(),
+                                                o -> o.put(PROPERTIES_PREFIX + key, "   "))))
+                .satisfies(
+                        anyCauseMatches(
+                                ValidationException.class,
+                                "Invalid 'properties.scan.split-assigner'"));
+    }
+
+    @Test
     void testBoundedSpecificOffsetsValidate() {
         final Map<String, String> modifiedOptions =
                 getModifiedOptions(
