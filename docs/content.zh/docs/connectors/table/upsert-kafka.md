@@ -198,6 +198,19 @@ of all available metadata fields.
       <td>是否在运行时校验所订阅 topic 的 id，并在 topic 缺失或被重建时使作业失败。检查会在启动时执行；如果开启了 <code>scan.topic-partition-discovery.interval</code>，则在每个探测周期都会执行。</td>
     </tr>
     <tr>
+      <td><h5>scan.split-assigner</h5></td>
+      <td>可选</td>
+      <td style="word-wrap: break-word;">'hash'</td>
+      <td>Enum</td>
+      <td>选择每个 Kafka partition 由哪个 source reader 消费的策略，可选值有：
+      <ul>
+        <li><code>hash</code>：默认值。按 topic 的哈希值计算起始 reader，同一 topic 的 partition 从起始 reader 开始轮询分配。订阅多个 topic 时，各 reader 的分区数可能不均衡。</li>
+        <li><code>round-robin</code>：每批分区按 topic 名和分区编号排序后轮询分配。</li>
+      </ul>
+      从 checkpoint 恢复时，若并行度和生效的 <code>scan.split-assigner</code> 均未改变，已知分区保留原 reader。改变其中任一项，或从没有归属信息的旧 checkpoint 恢复到 <code>round-robin</code> 时，枚举器会在所有 reader 注册后按当前策略重新分配分区，无需等待首次分区发现。重新分配保留恢复出的消费位置。选择策略的建议见<a href="#source-split-assignment">Source 分区分配</a>一节。
+      </td>
+    </tr>
+    <tr>
       <td><h5>scan.parallelism</h5></td>
       <td>optional</td>
       <td>no</td>
@@ -264,7 +277,6 @@ CREATE TABLE KafkaTable (
 )
 ```
 
-
 ### 主键约束
 
 Upsert Kafka 始终以 upsert 方式工作，并且需要在 DDL 中定义主键。在具有相同主键值的消息按序存储在同一个分区的前提下，在 changelog source 定义主键意味着 在物化后的 changelog 上主键具有唯一性。定义的主键将决定哪些字段出现在 Kafka 消息的 key 中。
@@ -274,6 +286,35 @@ Upsert Kafka 始终以 upsert 方式工作，并且需要在 DDL 中定义主键
 默认情况下，如果[启用 checkpoint]({{< ref "docs/dev/datastream/fault-tolerance/checkpointing" >}}#enabling-and-configuring-checkpointing)，Upsert Kafka sink 会保证至少一次将数据插入 Kafka topic。
 
 这意味着，Flink 可以将具有相同 key 的重复记录写入 Kafka topic。但由于该连接器以 upsert 的模式工作，该连接器作为 source 读入时，可以确保具有相同主键值下仅最后一条消息会生效。因此，upsert-kafka 连接器可以像 [HBase sink]({{< ref "docs/connectors/table/hbase" >}}) 一样实现幂等写入。
+
+<a name="source-split-assignment"></a>
+
+### Source 分区分配
+
+Kafka source 的枚举器按 `scan.split-assigner` 将 Kafka 分区分配给各个 reader，可选两种策略：
+
+- `hash`（默认）：每个 topic 根据 topic 名的哈希值确定起始 reader，再把该 topic 的分区依次分配给后续的 reader。单个 topic 内的分区分布均匀，但各 topic 的起始 reader 相互独立。读取多个 topic 时，不同 topic 的分区可能集中到同一批 reader 上，其余 reader 空闲，即使各 topic 的分区数相同也是如此。
+- `round-robin`：每批分区按 topic 名和分区编号排序后，依次轮流分配给所有 reader。各 reader 分到的分区总数均衡，同一批中每个 topic 的分区也分布均匀。
+
+读取多个 topic 时，建议使用 `round-robin`：
+
+```sql
+CREATE TABLE KafkaTable (
+  ...
+) WITH (
+  'connector' = 'upsert-kafka',
+  'topic' = 'topic-1;topic-2;topic-3',
+  'scan.split-assigner' = 'round-robin',
+  ...
+);
+```
+
+从 checkpoint 恢复时，reader 会把恢复出的分片上报给枚举器，所有 reader 注册后由枚举器统一分配：
+
+- 并行度和生效的 `scan.split-assigner` 都没有变化时，每个分区仍由原来的 reader 消费。
+- 任一项发生变化，或者从不含归属信息的旧 checkpoint 恢复并使用 `round-robin` 时，按当前策略重新分配。
+
+重新分配后，各分区从恢复出的消费位置继续读取。
 
 ### 为每个分区生成相应的 watermark
 

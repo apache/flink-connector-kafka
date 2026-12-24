@@ -64,6 +64,7 @@ import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOp
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_BOUNDED_SPECIFIC_OFFSETS;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_BOUNDED_TIMESTAMP_MILLIS;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_PARALLELISM;
+import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_SPLIT_ASSIGNER;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_TOPIC_INTEGRITY_CHECK_ENABLED;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SCAN_TOPIC_PARTITION_DISCOVERY;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.SINK_BUFFER_FLUSH_INTERVAL;
@@ -77,6 +78,7 @@ import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOp
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.VALUE_FORMAT;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.PROPERTIES_PREFIX;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.autoCompleteSchemaRegistrySubject;
+import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.configureSplitAssigner;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.createKeyFormatProjection;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.createValueFormatProjection;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.getBoundedOptions;
@@ -124,12 +126,17 @@ public class UpsertKafkaDynamicTableFactory
         options.add(TRANSACTION_NAMING_STRATEGY);
         options.add(SCAN_TOPIC_PARTITION_DISCOVERY);
         options.add(SCAN_TOPIC_INTEGRITY_CHECK_ENABLED);
+        options.add(SCAN_SPLIT_ASSIGNER);
         return options;
     }
 
     @Override
     public Set<ConfigOption<?>> forwardOptions() {
-        return Stream.of(DELIVERY_GUARANTEE, TRANSACTIONAL_ID_PREFIX, TRANSACTION_NAMING_STRATEGY)
+        return Stream.of(
+                        SCAN_SPLIT_ASSIGNER,
+                        DELIVERY_GUARANTEE,
+                        TRANSACTIONAL_ID_PREFIX,
+                        TRANSACTION_NAMING_STRATEGY)
                 .collect(Collectors.toSet());
     }
 
@@ -176,6 +183,8 @@ public class UpsertKafkaDynamicTableFactory
                                 properties.setProperty(
                                         KafkaSourceOptions.TOPIC_INTEGRITY_CHECK_ENABLED.key(),
                                         Boolean.toString(enabled)));
+
+        configureSplitAssigner(tableOptions, properties);
 
         return new KafkaDynamicSource(
                 context.getPhysicalRowDataType(),

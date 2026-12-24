@@ -75,7 +75,7 @@ class KafkaSourceSplitAssignmentITCase {
     private static final int RECORDS_PER_PARTITION = 5;
 
     /**
-     * Both topic names map to the same start reader under the 'hash' strategy with four readers, so
+     * Both topic names map to the same start reader under the 'hash' assigner with four readers, so
      * 'hash' puts partition i of each topic on the same reader and leaves two readers idle.
      */
     private static final List<String> TOPICS =
@@ -113,9 +113,9 @@ class KafkaSourceSplitAssignmentITCase {
         REPORTER.close();
     }
 
-    @ParameterizedTest(name = "strategy: {0}")
+    @ParameterizedTest(name = "assignerType: {0}")
     @ValueSource(strings = {"hash", "round-robin"})
-    void testDataStreamSource(String strategy) throws Exception {
+    void testDataStreamSource(String assignerType) throws Exception {
         final KafkaSource<Integer> source =
                 KafkaSource.<Integer>builder()
                         .setBootstrapServers(KafkaSourceTestEnv.brokerConnectionStrings)
@@ -126,7 +126,7 @@ class KafkaSourceSplitAssignmentITCase {
                         .setDeserializer(
                                 KafkaRecordDeserializationSchema.valueOnly(
                                         IntegerDeserializer.class))
-                        .setProperty(KafkaSourceOptions.SPLIT_ASSIGNER.key(), strategy)
+                        .setProperty(KafkaSourceOptions.SPLIT_ASSIGNER.key(), assignerType)
                         .build();
 
         final StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
@@ -134,15 +134,15 @@ class KafkaSourceSplitAssignmentITCase {
         env.fromSource(source, WatermarkStrategy.noWatermarks(), "kafka-source")
                 .sinkTo(new DiscardingSink<>());
 
-        final JobClient jobClient = env.executeAsync("split-assignment-datastream-" + strategy);
+        final JobClient jobClient = env.executeAsync("split-assignment-datastream-" + assignerType);
         jobClient.getJobExecutionResult().get();
 
-        assertAssignment(strategy, jobClient.getJobID());
+        assertAssignment(assignerType, jobClient.getJobID());
     }
 
-    @ParameterizedTest(name = "strategy: {0}")
+    @ParameterizedTest(name = "assignerType: {0}")
     @ValueSource(strings = {"hash", "round-robin"})
-    void testKafkaTableSource(String strategy) throws Exception {
+    void testKafkaTableSource(String assignerType) throws Exception {
         final StreamTableEnvironment tEnv =
                 StreamTableEnvironment.create(StreamExecutionEnvironment.getExecutionEnvironment());
         tEnv.executeSql(
@@ -164,11 +164,47 @@ class KafkaSourceSplitAssignmentITCase {
                         KafkaSourceTestEnv.brokerConnectionStrings,
                         newGroupId(),
                         PARALLELISM,
-                        strategy));
+                        assignerType));
         tEnv.executeSql("CREATE TABLE sink (`v` BYTES) WITH ('connector' = 'blackhole')");
 
         assertAssignment(
-                strategy, runToCompletion(tEnv, "INSERT INTO sink SELECT * FROM kafka_source"));
+                assignerType, runToCompletion(tEnv, "INSERT INTO sink SELECT * FROM kafka_source"));
+    }
+
+    @ParameterizedTest(name = "assignerType: {0}")
+    @ValueSource(strings = {"hash", "round-robin"})
+    void testUpsertKafkaTableSource(String assignerType) throws Exception {
+        final StreamTableEnvironment tEnv =
+                StreamTableEnvironment.create(StreamExecutionEnvironment.getExecutionEnvironment());
+        tEnv.executeSql(
+                String.format(
+                        "CREATE TABLE upsert_source (\n"
+                                + "  `k` STRING,\n"
+                                + "  `v` BYTES,\n"
+                                + "  PRIMARY KEY (`k`) NOT ENFORCED\n"
+                                + ") WITH (\n"
+                                + "  'connector' = 'upsert-kafka',\n"
+                                + "  'topic' = '%s',\n"
+                                + "  'properties.bootstrap.servers' = '%s',\n"
+                                + "  'properties.group.id' = '%s',\n"
+                                + "  'scan.bounded.mode' = 'latest-offset',\n"
+                                + "  'scan.parallelism' = '%d',\n"
+                                + "  'key.format' = 'raw',\n"
+                                + "  'value.format' = 'raw',\n"
+                                + "  'value.fields-include' = 'EXCEPT_KEY',\n"
+                                + "  'scan.split-assigner' = '%s'\n"
+                                + ")",
+                        String.join(";", TOPICS),
+                        KafkaSourceTestEnv.brokerConnectionStrings,
+                        newGroupId(),
+                        PARALLELISM,
+                        assignerType));
+        tEnv.executeSql(
+                "CREATE TABLE sink (`k` STRING, `v` BYTES) WITH ('connector' = 'blackhole')");
+
+        assertAssignment(
+                assignerType,
+                runToCompletion(tEnv, "INSERT INTO sink SELECT * FROM upsert_source"));
     }
 
     private static JobID runToCompletion(StreamTableEnvironment tEnv, String statement)
@@ -180,14 +216,14 @@ class KafkaSourceSplitAssignmentITCase {
         return jobId;
     }
 
-    private static void assertAssignment(String strategy, JobID jobId) {
+    private static void assertAssignment(String assignerType, JobID jobId) {
         final Map<TopicPartition, Integer> owners = partitionOwners(jobId);
-        assertThat(owners).isEqualTo(expectedOwners(strategy));
+        assertThat(owners).isEqualTo(expectedOwners(assignerType));
 
         final Map<Integer, Long> partitionsPerReader =
                 owners.values().stream()
                         .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
-        if ("round-robin".equals(strategy)) {
+        if ("round-robin".equals(assignerType)) {
             assertThat(partitionsPerReader)
                     .hasSize(PARALLELISM)
                     .allSatisfy((reader, count) -> assertThat(count).isEqualTo(1L));
@@ -199,7 +235,7 @@ class KafkaSourceSplitAssignmentITCase {
         }
     }
 
-    private static Map<TopicPartition, Integer> expectedOwners(String strategy) {
+    private static Map<TopicPartition, Integer> expectedOwners(String assignerType) {
         final List<TopicPartition> partitions = new ArrayList<>();
         TOPICS.stream()
                 .sorted()
@@ -214,7 +250,7 @@ class KafkaSourceSplitAssignmentITCase {
             final TopicPartition partition = partitions.get(i);
             expected.put(
                     partition,
-                    "round-robin".equals(strategy)
+                    "round-robin".equals(assignerType)
                             ? i % PARALLELISM
                             : KafkaSourceEnumerator.getSplitOwner(partition, PARALLELISM));
         }
