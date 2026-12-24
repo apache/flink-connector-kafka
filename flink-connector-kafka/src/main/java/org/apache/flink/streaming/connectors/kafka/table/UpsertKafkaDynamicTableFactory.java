@@ -55,6 +55,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.apache.flink.connector.kafka.source.KafkaSourceOptions.SPLIT_ASSIGNMENT_STRATEGY;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.DELIVERY_GUARANTEE;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.KEY_FIELDS;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.KEY_FIELDS_PREFIX;
@@ -77,6 +78,7 @@ import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOp
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.VALUE_FORMAT;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.PROPERTIES_PREFIX;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.autoCompleteSchemaRegistrySubject;
+import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.configureSplitAssignment;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.createKeyFormatProjection;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.createValueFormatProjection;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptionsUtil.getBoundedOptions;
@@ -124,6 +126,7 @@ public class UpsertKafkaDynamicTableFactory
         options.add(TRANSACTION_NAMING_STRATEGY);
         options.add(SCAN_TOPIC_PARTITION_DISCOVERY);
         options.add(SCAN_TOPIC_INTEGRITY_CHECK_ENABLED);
+        options.add(SPLIT_ASSIGNMENT_STRATEGY);
         return options;
     }
 
@@ -176,6 +179,8 @@ public class UpsertKafkaDynamicTableFactory
                                 properties.setProperty(
                                         KafkaSourceOptions.TOPIC_INTEGRITY_CHECK_ENABLED.key(),
                                         Boolean.toString(enabled)));
+
+        configureSplitAssignment(tableOptions, properties);
 
         return new KafkaDynamicSource(
                 context.getPhysicalRowDataType(),

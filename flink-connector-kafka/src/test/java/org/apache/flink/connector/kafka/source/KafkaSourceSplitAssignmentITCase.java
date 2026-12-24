@@ -171,6 +171,41 @@ class KafkaSourceSplitAssignmentITCase {
                 strategy, runToCompletion(tEnv, "INSERT INTO sink SELECT * FROM kafka_source"));
     }
 
+    @ParameterizedTest(name = "strategy: {0}")
+    @ValueSource(strings = {"hash", "balanced"})
+    void testUpsertKafkaTableSource(String strategy) throws Exception {
+        final StreamTableEnvironment tEnv =
+                StreamTableEnvironment.create(StreamExecutionEnvironment.getExecutionEnvironment());
+        tEnv.executeSql(
+                String.format(
+                        "CREATE TABLE upsert_source (\n"
+                                + "  `k` STRING,\n"
+                                + "  `v` BYTES,\n"
+                                + "  PRIMARY KEY (`k`) NOT ENFORCED\n"
+                                + ") WITH (\n"
+                                + "  'connector' = 'upsert-kafka',\n"
+                                + "  'topic' = '%s',\n"
+                                + "  'properties.bootstrap.servers' = '%s',\n"
+                                + "  'properties.group.id' = '%s',\n"
+                                + "  'scan.bounded.mode' = 'latest-offset',\n"
+                                + "  'scan.parallelism' = '%d',\n"
+                                + "  'key.format' = 'raw',\n"
+                                + "  'value.format' = 'raw',\n"
+                                + "  'value.fields-include' = 'EXCEPT_KEY',\n"
+                                + "  'split-assignment-strategy' = '%s'\n"
+                                + ")",
+                        String.join(";", TOPICS),
+                        KafkaSourceTestEnv.brokerConnectionStrings,
+                        newGroupId(),
+                        PARALLELISM,
+                        strategy));
+        tEnv.executeSql(
+                "CREATE TABLE sink (`k` STRING, `v` BYTES) WITH ('connector' = 'blackhole')");
+
+        assertAssignment(
+                strategy, runToCompletion(tEnv, "INSERT INTO sink SELECT * FROM upsert_source"));
+    }
+
     private static JobID runToCompletion(StreamTableEnvironment tEnv, String statement)
             throws Exception {
         final TableResult result = tEnv.executeSql(statement);

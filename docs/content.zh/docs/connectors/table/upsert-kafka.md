@@ -198,6 +198,19 @@ of all available metadata fields.
       <td>是否在运行时校验所订阅 topic 的 id，并在 topic 缺失或被重建时使作业失败。检查会在启动时执行；如果开启了 <code>scan.topic-partition-discovery.interval</code>，则在每个探测周期都会执行。</td>
     </tr>
     <tr>
+      <td><h5>split-assignment-strategy</h5></td>
+      <td>可选</td>
+      <td style="word-wrap: break-word;">'hash'</td>
+      <td>String</td>
+      <td>选择每个 Kafka partition 由哪个 source reader 消费的策略，可选值有：
+      <ul>
+        <li><code>hash</code>：默认值。按 topic 的哈希值计算起始 reader，同一 topic 的 partition 从起始 reader 开始轮询分配。订阅多个 topic 时 reader 之间可能负载倾斜。</li>
+      <li><code>balanced</code>：每批分区按 topic 名和分区编号排序后轮询分配。后续发现的新分区接着轮询分配，不会迁移已分配的分区。</li>
+      </ul>
+      从 checkpoint 恢复时，两种策略都会在所有 reader 注册后按当前并行度重新分配已恢复的 split，无需等待首次分区发现。因此，使用 <code>balanced</code> 时，具体分区的归属可能随发现时机而变化。
+      </td>
+    </tr>
+    <tr>
       <td><h5>scan.parallelism</h5></td>
       <td>optional</td>
       <td>no</td>
