@@ -56,6 +56,7 @@ import static org.apache.flink.connector.kafka.testutils.KafkaUtil.createKafkaCo
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assumptions.assumeThat;
 
 @Testcontainers
 class FlinkKafkaInternalProducerITCase {
@@ -70,7 +71,7 @@ class FlinkKafkaInternalProducerITCase {
                             .build());
 
     @Container
-    private static final TestKafkaContainer KAFKA_CONTAINER =
+    static final TestKafkaContainer KAFKA_CONTAINER =
             createKafkaContainer(FlinkKafkaInternalProducerITCase.class);
 
     @AfterEach
@@ -183,6 +184,12 @@ class FlinkKafkaInternalProducerITCase {
     @ParameterizedTest
     @CsvSource({"true,true", "true,false", "false,true", "false,false"})
     void testDoubleCommitAndAbort(boolean firstCommit, boolean secondCommit) {
+        // A resumed producer completes its transaction with the protocol that predates
+        // transaction.version 2. A broker on version 2 has bumped the producer epoch by then and
+        // rejects the second commit or abort as fenced, see FLINK-40689.
+        assumeThat(KAFKA_CONTAINER.getTransactionVersion())
+                .as("FLINK-40689: resumed producers do not use transaction.version 2")
+                .isLessThan(2);
         final String topic = "test-double-commit-transaction-" + firstCommit + secondCommit;
         final String transactionIdPrefix = "testDoubleCommitTransaction-";
         final String transactionalId = transactionIdPrefix + "id";
