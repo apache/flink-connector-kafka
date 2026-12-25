@@ -117,6 +117,29 @@ class SingleClusterTopicMetadataServiceTest {
     }
 
     @Test
+    void getAllStreamsAfterClose() throws Exception {
+        KafkaMetadataService metadataService =
+                new SingleClusterTopicMetadataService(
+                        kafkaClusterTestEnvMetadata0.getKafkaClusterId(),
+                        kafkaClusterTestEnvMetadata0.getStandardProperties());
+
+        try {
+            assertThat(metadataService.getAllStreams())
+                    .extracting(KafkaStream::getStreamId)
+                    .containsExactlyInAnyOrder(TOPIC0, TOPIC1);
+
+            metadataService.close();
+
+            assertThat(metadataService.getAllStreams())
+                    .as("the enumerator restored after a failover reuses the closed service")
+                    .extracting(KafkaStream::getStreamId)
+                    .containsExactlyInAnyOrder(TOPIC0, TOPIC1);
+        } finally {
+            metadataService.close();
+        }
+    }
+
+    @Test
     void describeStreamsIncludesOffsetsInitializers() throws Exception {
         OffsetsInitializer startingOffsetsInitializer = OffsetsInitializer.earliest();
         OffsetsInitializer stoppingOffsetsInitializer = OffsetsInitializer.latest();
