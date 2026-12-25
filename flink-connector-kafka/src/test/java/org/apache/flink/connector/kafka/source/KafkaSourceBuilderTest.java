@@ -35,6 +35,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -88,6 +89,19 @@ public class KafkaSourceBuilderTest {
     @Test
     public void testAutoOffsetResetDefaultsToInitializerStrategy() {
         assertThat(getAutoOffsetResetStrategy(getBasicBuilder().build())).isEqualTo("earliest");
+    }
+
+    @Test
+    public void testAutoOffsetResetIgnoresDefaultLocale() {
+        Locale originalLocale = Locale.getDefault();
+        try {
+            // In a Turkish locale, "EARLIEST".toLowerCase() produces a dotless i,
+            // which the Kafka consumer rejects as an auto.offset.reset value.
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            assertThat(getAutoOffsetResetStrategy(getBasicBuilder().build())).isEqualTo("earliest");
+        } finally {
+            Locale.setDefault(originalLocale);
+        }
     }
 
     @Test
