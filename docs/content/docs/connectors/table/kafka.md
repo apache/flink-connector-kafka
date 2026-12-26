@@ -400,6 +400,20 @@ Connector Options
       <td>Whether to verify the id of the subscribed topics during runtime and fail the job if a topic is missing or was recreated. The check is performed on startup and, if <code>scan.topic-partition-discovery.interval</code> is enabled, on every discovery interval.</td>
     </tr>
     <tr>
+      <td><h5>split-assignment-strategy</h5></td>
+      <td>optional</td>
+      <td>yes</td>
+      <td style="word-wrap: break-word;">'hash'</td>
+      <td>String</td>
+      <td>Strategy used to choose the source reader that owns each Kafka partition. Valid values are
+      <ul>
+        <li><code>hash</code>: the default. The start reader is derived from the topic hash and partitions of a topic are assigned round-robin from it. Readers may be skewed when multiple topics are subscribed.</li>
+      <li><code>balanced</code>: sort each batch of partitions by topic name and partition number and assign them round-robin. Newly discovered partitions continue the round-robin sequence without moving existing assignments.</li>
+      </ul>
+      On recovery from a checkpoint, both strategies reassign restored splits at the current parallelism once all readers have registered, without waiting for the first partition discovery. With <code>balanced</code>, which reader gets a partition can therefore depend on when it is discovered.
+      </td>
+    </tr>
+    <tr>
       <td><h5>scan.parallelism</h5></td>
       <td>optional</td>
       <td>no</td>

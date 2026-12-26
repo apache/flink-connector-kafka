@@ -110,7 +110,7 @@ class KafkaSourceEnumeratorPendingOwnershipRegressionTest {
                 new MockSplitEnumeratorContext<>(2)) {
             KafkaSubscriber subscriber = client -> Collections.emptySet();
             KafkaSourceEnumerator enumerator =
-                    new KafkaSourceEnumerator(
+                    KafkaSourceEnumerator.forDynamicSource(
                             subscriber,
                             OffsetsInitializer.earliest(),
                             OffsetsInitializer.earliest(),

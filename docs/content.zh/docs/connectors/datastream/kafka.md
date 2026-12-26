@@ -218,6 +218,9 @@ Kafka Source 支持流式和批式两种运行模式。默认情况下，KafkaSo
   请参阅下面的<a href="#dynamic-partition-discovery">动态分区检查</a>一节
 - ```register.consumer.metrics``` 指定是否在 Flink 中注册 Kafka Consumer 的指标
 - ```commit.offsets.on.checkpoint``` 指定是否在进行 checkpoint 时将消费位点提交至 Kafka broker
+- ```split-assignment-strategy``` 决定如何将 Kafka 分区分配给 reader。默认的 ```hash``` 沿用基于 topic 哈希值的分配规则。```balanced``` 将每批分区按 topic 名和分区编号排序，再轮询分配给 reader。
+  从 checkpoint 恢复时，两种策略都会在所有 reader 注册后按当前并行度重新分配已恢复的 split，无需等待首次分区发现。
+  使用 ```balanced``` 时，后续发现的新分区会接着轮询分配，不会迁移已分配的分区。因此，具体分区的归属可能随发现时机而变化。不支持移除分区。
 - ```poll.timeout.ms``` 指定 Kafka Consumer 单次 poll 等待数据的最长时间（毫秒），默认为 10 秒。
   减小该值可以让空闲的 Source 更快地响应分片变更，但 poll 会更频繁
 - ```scan.topic-integrity-check.enabled``` 指定是否在运行时校验订阅 Topic 的 id，并在 Topic 缺失或被重建时使作业失败。

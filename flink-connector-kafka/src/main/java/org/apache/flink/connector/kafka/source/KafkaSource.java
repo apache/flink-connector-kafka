@@ -29,6 +29,7 @@ import org.apache.flink.api.connector.source.SourceReader;
 import org.apache.flink.api.connector.source.SourceReaderContext;
 import org.apache.flink.api.connector.source.SplitEnumerator;
 import org.apache.flink.api.connector.source.SplitEnumeratorContext;
+import org.apache.flink.api.connector.source.SupportsSplitReassignmentOnRecovery;
 import org.apache.flink.api.java.typeutils.ResultTypeQueryable;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.connector.base.source.reader.RecordsWithSplitIds;
@@ -99,6 +100,7 @@ import java.util.function.Supplier;
 public class KafkaSource<OUT>
         implements LineageVertexProvider,
                 Source<OUT, KafkaPartitionSplit, KafkaSourceEnumState>,
+                SupportsSplitReassignmentOnRecovery,
                 ResultTypeQueryable<OUT> {
     private static final Logger LOG = LoggerFactory.getLogger(KafkaSource.class);
     private static final long serialVersionUID = -8755372893283732098L;

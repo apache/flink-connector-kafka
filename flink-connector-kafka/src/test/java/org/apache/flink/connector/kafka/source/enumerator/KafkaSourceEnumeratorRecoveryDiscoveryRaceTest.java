@@ -87,8 +87,7 @@ class KafkaSourceEnumeratorRecoveryDiscoveryRaceTest {
             context.deliverCompletion();
             KafkaSourceEnumState afterCallback = enumerator.snapshotState(2L);
             List<KafkaPartitionSplit> pendingAfterCallback =
-                    enumerator.getPendingPartitionSplitAssignment().values().stream()
-                            .flatMap(Set::stream)
+                    enumerator.getPendingSplitsByPartition().values().stream()
                             .collect(Collectors.toList());
             if (!alreadyRegistered) {
                 registerReader(context, enumerator);

@@ -228,6 +228,9 @@ KafkaSource has following options for configuration:
 - ```register.consumer.metrics``` specifies whether to register metrics of KafkaConsumer in Flink
 metric group
 - ```commit.offsets.on.checkpoint``` specifies whether to commit consuming offsets to Kafka brokers on checkpoint
+- ```split-assignment-strategy``` controls how Kafka partitions are assigned to readers. The default, ```hash```, uses the existing topic hash formula. ```balanced``` sorts each batch of partitions by topic name and partition number and assigns them round-robin.
+  On recovery from a checkpoint, both strategies reassign restored splits at the current parallelism once all readers have registered, without waiting for the first partition discovery.
+  With ```balanced```, newly discovered partitions continue the round-robin sequence without moving existing assignments. Which reader gets a partition can therefore depend on when it is discovered. Partition removal is not supported.
 - ```poll.timeout.ms``` defines the maximum time in milliseconds the Kafka consumer blocks in a
   single poll while waiting for records, 10 seconds by default. Lowering it makes an idle source
   react faster to split changes, at the cost of polling more often

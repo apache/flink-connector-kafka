@@ -21,6 +21,7 @@ package org.apache.flink.connector.kafka.source.enumerator;
 import org.apache.flink.annotation.Internal;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.connector.source.Boundedness;
+import org.apache.flink.api.connector.source.ReaderInfo;
 import org.apache.flink.api.connector.source.SplitEnumerator;
 import org.apache.flink.api.connector.source.SplitEnumeratorContext;
 import org.apache.flink.api.connector.source.SplitsAssignment;
@@ -51,6 +52,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -80,15 +82,13 @@ import static org.apache.flink.util.Preconditions.checkState;
  *       thread. Offset resolution happens through the {@link PartitionOffsetsRetrieverImpl} which
  *       communicates with the broker.
  *   <li>The new, initialized splits are put into {@link #unassignedSplits} and {@link
- *       #pendingPartitionSplitAssignment} in {@link
- *       #handlePartitionSplitChanges(PartitionSplitChange, Throwable)} in the main thread.
+ *       #pendingSplitsByPartition} in {@link #handlePartitionSplitChanges(PartitionSplitChange,
+ *       Throwable)} in the main thread.
  *   <li>{@link #assignPendingPartitionSplits(Set)} eventually assigns the pending splits to readers
- *       at which point there are removed from {@link #unassignedSplits} and {@link
- *       #pendingPartitionSplitAssignment} and moved into {@link #assignedSplits} in the main
- *       thread.
- *   <li>Checkpointing is performed in the main thread on {@link #unassignedSplits} and {@link
- *       #assignedSplits}. Information in {@link #pendingPartitionSplitAssignment} is ephemeral
- *       because of FLINK-21817 (pretty much the actual assignment should be transient).
+ *       at which point they are removed from {@link #unassignedSplits} and {@link
+ *       #pendingSplitsByPartition} and moved into {@link #assignedSplits} in the main thread.
+ *   <li>Checkpointing is performed in the main thread on {@link #unassignedSplits}, {@link
+ *       #assignedSplits} and the splits awaiting recovery reassignment.
  *   <li>In case of state migration, the start offset of {@link #unassignedSplits} may not be
  *       initialized, so these partitions are reinjected into the discovery process during {@link
  *       #checkPartitionChanges(Set, Throwable)}.
@@ -99,10 +99,14 @@ public class KafkaSourceEnumerator
         implements SplitEnumerator<KafkaPartitionSplit, KafkaSourceEnumState> {
     private static final Logger LOG = LoggerFactory.getLogger(KafkaSourceEnumerator.class);
 
+    private static final Comparator<TopicPartition> PARTITION_ORDER =
+            Comparator.comparing(TopicPartition::topic).thenComparingInt(TopicPartition::partition);
+
     /**
      * Selects the target reader for a split while it is enqueued in pending assignments.
      *
-     * <p>The selector is invoked on the coordinator thread.
+     * <p>The selector is invoked on the coordinator thread. It may be invoked again for the same
+     * partition on recovery, for a returned split, and after the parallelism changes.
      */
     @FunctionalInterface
     public interface SplitOwnerSelector {
@@ -126,14 +130,29 @@ public class KafkaSourceEnumerator
      */
     private final Map<TopicPartition, KafkaPartitionSplit> unassignedSplits;
 
-    /**
-     * The discovered and initialized partition splits that are waiting for owner reader to be
-     * ready.
-     */
-    private final Map<Integer, Set<KafkaPartitionSplit>> pendingPartitionSplitAssignment =
-            new HashMap<>();
+    /** Splits waiting to be assigned, indexed by their physical Kafka partition. */
+    private final Map<TopicPartition, KafkaPartitionSplit> pendingSplitsByPartition;
 
-    private final SplitOwnerSelector splitOwnerSelector;
+    /** Pending partitions indexed by their owner reader. */
+    private final Map<Integer, Set<TopicPartition>> pendingPartitionsByOwner = new HashMap<>();
+
+    /**
+     * Owner selected for each pending or assigned partition, empty while the recovery gate is
+     * closed. Lookups do not invoke selectors.
+     */
+    private final Map<TopicPartition, Integer> splitOwners = new HashMap<>();
+
+    /** The parallelism {@link #splitOwners} was computed for, or -1 before the first selection. */
+    private int splitOwnersParallelism = -1;
+
+    /** Chooses a reader using the configured strategy or the dynamic source's selector. */
+    private final KafkaSplitOwnerAssigner ownerAssigner;
+
+    /** Recovery gate tracking reader-reported and returned splits waiting for reassignment. */
+    private final KafkaSourceRecoveryGate recoveryGate;
+
+    /** Bounded readers that have already received the no-more-splits signal. */
+    private final Set<Integer> readersWithNoMoreSplits = new HashSet<>();
 
     /** The consumer group id used for this KafkaSource. */
     private final String consumerGroupId;
@@ -168,8 +187,7 @@ public class KafkaSourceEnumerator
                 properties,
                 context,
                 boundedness,
-                new KafkaSourceEnumState(Collections.emptySet(), false),
-                null);
+                new KafkaSourceEnumState(Collections.emptySet(), false));
     }
 
     public KafkaSourceEnumerator(
@@ -188,10 +206,15 @@ public class KafkaSourceEnumerator
                 context,
                 boundedness,
                 kafkaSourceEnumState,
-                null);
+                KafkaSplitOwnerAssigner.create(KafkaSplitAssignStrategy.fromProperties(properties)),
+                KafkaSourceRecoveryGate.forSource(kafkaSourceEnumState));
     }
 
-    public KafkaSourceEnumerator(
+    /**
+     * Creates a cluster enumerator whose parent handles reader registration reports and selects
+     * owners across clusters. The child only receives the reconciled Kafka partition splits.
+     */
+    public static KafkaSourceEnumerator forDynamicSource(
             KafkaSubscriber subscriber,
             OffsetsInitializer startingOffsetInitializer,
             OffsetsInitializer stoppingOffsetInitializer,
@@ -199,7 +222,29 @@ public class KafkaSourceEnumerator
             SplitEnumeratorContext<KafkaPartitionSplit> context,
             Boundedness boundedness,
             KafkaSourceEnumState kafkaSourceEnumState,
-            @Nullable SplitOwnerSelector splitOwnerSelector) {
+            SplitOwnerSelector splitOwnerSelector) {
+        return new KafkaSourceEnumerator(
+                subscriber,
+                startingOffsetInitializer,
+                stoppingOffsetInitializer,
+                properties,
+                context,
+                boundedness,
+                kafkaSourceEnumState,
+                splitOwnerSelector::getSplitOwner,
+                KafkaSourceRecoveryGate.managedByParent());
+    }
+
+    private KafkaSourceEnumerator(
+            KafkaSubscriber subscriber,
+            OffsetsInitializer startingOffsetInitializer,
+            OffsetsInitializer stoppingOffsetInitializer,
+            Properties properties,
+            SplitEnumeratorContext<KafkaPartitionSplit> context,
+            Boundedness boundedness,
+            KafkaSourceEnumState kafkaSourceEnumState,
+            KafkaSplitOwnerAssigner ownerAssigner,
+            KafkaSourceRecoveryGate recoveryGate) {
         this.subscriber = subscriber;
         this.startingOffsetInitializer = startingOffsetInitializer;
         this.stoppingOffsetInitializer = stoppingOffsetInitializer;
@@ -207,11 +252,8 @@ public class KafkaSourceEnumerator
         this.properties = properties;
         this.context = context;
         this.boundedness = boundedness;
-        this.splitOwnerSelector =
-                splitOwnerSelector != null
-                        ? splitOwnerSelector
-                        : (split, numReaders) ->
-                                getSplitOwner(split.getTopicPartition(), numReaders);
+        this.ownerAssigner = ownerAssigner;
+        this.recoveryGate = recoveryGate;
 
         this.partitionDiscoveryIntervalMs =
                 KafkaSourceOptions.getOption(
@@ -222,6 +264,7 @@ public class KafkaSourceEnumerator
         this.initialDiscoveryFinished = kafkaSourceEnumState.initialDiscoveryFinished();
         this.assignedSplits = indexByPartition(kafkaSourceEnumState.assignedSplits());
         this.unassignedSplits = indexByPartition(kafkaSourceEnumState.unassignedSplits());
+        this.pendingSplitsByPartition = new HashMap<>();
         this.topicIntegrityCheckEnabled =
                 KafkaSourceOptions.getOption(
                         properties,
@@ -257,6 +300,19 @@ public class KafkaSourceEnumerator
     @Override
     public void start() {
         adminClient = getKafkaAdminClient();
+        if (topicIntegrityCheckEnabled && subscriber instanceof TopicMetadataSettable) {
+            ((TopicMetadataSettable) subscriber).setTopicMetadataProvider(topicIntegrityProvider);
+        }
+        startPartitionDiscovery();
+    }
+
+    /** Starts partition discovery scheduling and initializes recovery gating. */
+    void startPartitionDiscovery() {
+        LOG.info(
+                "Starting the KafkaSourceEnumerator for consumer group {} with split assignment"
+                        + " strategy {}.",
+                consumerGroupId,
+                ownerAssigner.strategyName());
 
         // Find splits where the start offset has been initialized but not yet assigned to readers.
         // These splits must not be reinitialized to keep offsets consistent with first discovery.
@@ -267,9 +323,11 @@ public class KafkaSourceEnumerator
         if (!preinitializedSplits.isEmpty()) {
             addPartitionSplitChangeToPendingAssignments(preinitializedSplits);
         }
-
-        if (topicIntegrityCheckEnabled && subscriber instanceof TopicMetadataSettable) {
-            ((TopicMetadataSettable) subscriber).setTopicMetadataProvider(topicIntegrityProvider);
+        if (!recoveryGate.isOpen()) {
+            // The enumerator may be rebuilt after all readers have registered with no further
+            // addReader() call to open the gate. The gate does not wait for the first discovery;
+            // partitions discovered later are assigned incrementally.
+            openRecoveryGateIfReady();
         }
 
         if (partitionDiscoveryIntervalMs > 0) {
@@ -299,15 +357,28 @@ public class KafkaSourceEnumerator
 
     @Override
     public void addSplitsBack(List<KafkaPartitionSplit> splits, int subtaskId) {
-        for (KafkaPartitionSplit split : splits) {
+        final List<KafkaPartitionSplit> acceptedSplits = filterOutStaleSplits(subtaskId, splits);
+        if (recoveryGate.isReassignmentEnabled()) {
+            recoveryGate.recordReturnedSplits(acceptedSplits);
+        }
+        for (KafkaPartitionSplit split : acceptedSplits) {
             unassignedSplits.put(split.getTopicPartition(), split);
             assignedSplits.remove(split.getTopicPartition());
         }
-        addPartitionSplitChangeToPendingAssignments(splits);
+        enqueueSplitsOfReader(acceptedSplits, subtaskId);
 
-        // If the failed subtask has already restarted, we need to assign pending splits to it
-        if (context.registeredReaders().containsKey(subtaskId)) {
-            assignPendingPartitionSplits(Collections.singleton(subtaskId));
+        // A returned split may get an owner other than the failed subtask.
+        final Set<Integer> owners = new HashSet<>();
+        for (KafkaPartitionSplit split : acceptedSplits) {
+            final Integer owner = splitOwners.get(split.getTopicPartition());
+            if (owner != null) {
+                owners.add(owner);
+            }
+        }
+        owners.retainAll(context.registeredReaders().keySet());
+        owners.removeAll(readersWithNoMoreSplits);
+        if (!owners.isEmpty()) {
+            assignPendingPartitionSplits(owners);
         }
     }
 
@@ -317,16 +388,297 @@ public class KafkaSourceEnumerator
                 "Adding reader {} to KafkaSourceEnumerator for consumer group {}.",
                 subtaskId,
                 consumerGroupId);
-        assignPendingPartitionSplits(Collections.singleton(subtaskId));
+        readersWithNoMoreSplits.remove(subtaskId);
+        if (!recoveryGate.isReassignmentEnabled()) {
+            assignPendingPartitionSplits(Collections.singleton(subtaskId));
+            return;
+        }
+        // registeredReaders() may rebuild the map on each call, so read it once per callback.
+        final Map<Integer, ReaderInfo> registeredReaders = context.registeredReaders();
+        final List<KafkaPartitionSplit> reportedSplits =
+                collectReportedSplits(registeredReaders.get(subtaskId));
+        if (recoveryGate.isOpen()) {
+            if (reportedSplits.isEmpty()) {
+                assignPendingPartitionSplits(Collections.singleton(subtaskId));
+            } else {
+                enqueueSplitsOfReader(reportedSplits, subtaskId);
+                assignPendingPartitionSplits(registeredReaders.keySet());
+            }
+        } else {
+            openRecoveryGateIfReady(registeredReaders.keySet());
+        }
     }
 
+    /**
+     * Enqueues splits returned or reported by a reader. Once a bounded reader received NoMoreSplits
+     * it may have finished, so the splits then stay with {@code subtaskId}, whose next attempt has
+     * not been signaled yet.
+     */
+    private void enqueueSplitsOfReader(List<KafkaPartitionSplit> splits, int subtaskId) {
+        if (readersWithNoMoreSplits.isEmpty() || !recoveryGate.isOpen()) {
+            addPartitionSplitChangeToPendingAssignments(splits);
+            return;
+        }
+        final int numReaders = context.currentParallelism();
+        reindexPendingSplitsForParallelism(numReaders);
+        for (KafkaPartitionSplit split : splits) {
+            enqueuePendingSplit(split, numReaders, subtaskId);
+        }
+    }
+
+    /**
+     * Snapshots one split per partition. A split awaiting assignment is stored as unassigned in
+     * place of its assigned marker, with the same precedence as {@link #mergePendingSplits}.
+     */
     @Override
     public KafkaSourceEnumState snapshotState(long checkpointId) throws Exception {
+        if (pendingSplitsByPartition.isEmpty()
+                && !recoveryGate.hasPendingReportedSplits()
+                && !recoveryGate.hasPendingReturnedSplits()) {
+            // Steady state: assigned and unassigned splits do not overlap.
+            return new KafkaSourceEnumState(
+                    assignedSplits.values(),
+                    unassignedSplits.values(),
+                    initialDiscoveryFinished,
+                    topicIntegrityProvider.getTrackedTopicIdsByName());
+        }
+        final Map<TopicPartition, KafkaPartitionSplit> splitsToAssign =
+                mergePendingSplits(unassignedSplits.values());
+        final Map<TopicPartition, KafkaPartitionSplit> assignedMarkers =
+                new HashMap<>(assignedSplits);
+        assignedMarkers.keySet().removeAll(splitsToAssign.keySet());
         return new KafkaSourceEnumState(
-                assignedSplits.values(),
-                unassignedSplits.values(),
+                assignedMarkers.values(),
+                splitsToAssign.values(),
                 initialDiscoveryFinished,
                 topicIntegrityProvider.getTrackedTopicIdsByName());
+    }
+
+    /** Collects and records the restored splits reported by a reader on registration. */
+    private List<KafkaPartitionSplit> collectReportedSplits(@Nullable ReaderInfo readerInfo) {
+        if (readerInfo == null) {
+            return Collections.emptyList();
+        }
+        final int subtaskId = readerInfo.getSubtaskId();
+        final List<KafkaPartitionSplit> reportedSplits =
+                readerInfo.getReportedSplitsOnRegistration();
+        if (reportedSplits == null || reportedSplits.isEmpty()) {
+            return Collections.emptyList();
+        }
+        final List<KafkaPartitionSplit> acceptedReportedSplits =
+                filterOutStaleSplits(subtaskId, reportedSplits);
+        if (acceptedReportedSplits.isEmpty()) {
+            return Collections.emptyList();
+        }
+        LOG.debug(
+                "Reader {} reported {} restored split(s) for reassignment: {}",
+                subtaskId,
+                acceptedReportedSplits.size(),
+                acceptedReportedSplits);
+        return recoveryGate.recordReportedSplits(acceptedReportedSplits);
+    }
+
+    /**
+     * A report or returned split from a previous reader must not replace the current owner's
+     * offset.
+     */
+    private List<KafkaPartitionSplit> filterOutStaleSplits(
+            int subtaskId, List<KafkaPartitionSplit> splits) {
+        if (!recoveryGate.isReassignmentEnabled() || !recoveryGate.isOpen() || splits.isEmpty()) {
+            // Before reassignment a reader may legitimately hold another reader's partitions.
+            return splits;
+        }
+        final int numReaders = context.currentParallelism();
+        final List<KafkaPartitionSplit> acceptedSplits = new ArrayList<>(splits.size());
+        final List<TopicPartition> stalePartitions = new ArrayList<>();
+        for (KafkaPartitionSplit split : splits) {
+            final TopicPartition partition = split.getTopicPartition();
+            if (isKnownPartition(partition)) {
+                // Read the recorded owner. Invoking a stateful selector here could move the
+                // partition to a different reader than the one it was queued for.
+                final int owner = recordedSplitOwner(partition, numReaders);
+                if (owner >= 0 && owner != subtaskId) {
+                    stalePartitions.add(partition);
+                    continue;
+                }
+            }
+            acceptedSplits.add(split);
+        }
+        if (!stalePartitions.isEmpty()) {
+            LOG.info(
+                    "Ignoring {} stale split(s) from reader {} because the partitions are already"
+                            + " assigned to other readers.",
+                    stalePartitions.size(),
+                    subtaskId);
+            LOG.debug(
+                    "Ignoring stale splits from reader {} for partitions: {}",
+                    subtaskId,
+                    stalePartitions);
+        }
+        return acceptedSplits;
+    }
+
+    /** Selects and records the owner of an enqueued split. The only caller of the selector. */
+    private int selectSplitOwner(KafkaPartitionSplit split, int numReaders) {
+        resetSplitOwnersOnParallelismChange(numReaders);
+        final TopicPartition partition = split.getTopicPartition();
+        final int owner = ownerAssigner.assign(split, numReaders);
+        checkState(
+                owner >= 0 && owner < numReaders,
+                "Invalid split owner %s for partition %s with current parallelism %s",
+                owner,
+                partition,
+                numReaders);
+        splitOwners.put(partition, owner);
+        return owner;
+    }
+
+    /** Returns the recorded owner of a partition, or -1 if it has none for this parallelism. */
+    private int recordedSplitOwner(TopicPartition partition, int numReaders) {
+        if (splitOwnersParallelism == numReaders) {
+            final Integer owner = splitOwners.get(partition);
+            if (owner != null) {
+                return owner;
+            }
+        }
+        // The hash strategy derives owners from the partition alone.
+        return ownerAssigner.ownerOf(partition, numReaders);
+    }
+
+    private void resetSplitOwnersOnParallelismChange(int numReaders) {
+        if (splitOwnersParallelism != numReaders) {
+            splitOwners.clear();
+            splitOwnersParallelism = numReaders;
+        }
+    }
+
+    /**
+     * Adds a split to the pending queue, replacing any pending copy of the same partition. The
+     * owner index must match {@code numReaders}; see {@link #reindexPendingSplitsForParallelism}.
+     */
+    private void enqueuePendingSplit(KafkaPartitionSplit split, int numReaders) {
+        enqueuePendingSplit(split, numReaders, -1);
+    }
+
+    /** Same as above, but uses {@code fixedOwner} instead of selecting one if it is not -1. */
+    private void enqueuePendingSplit(KafkaPartitionSplit split, int numReaders, int fixedOwner) {
+        final TopicPartition partition = split.getTopicPartition();
+        if (pendingSplitsByPartition.containsKey(partition)) {
+            removeFromOwnerIndex(partition, splitOwners.get(partition));
+        }
+        final int owner;
+        if (fixedOwner < 0) {
+            owner = selectSplitOwner(split, numReaders);
+        } else {
+            resetSplitOwnersOnParallelismChange(numReaders);
+            splitOwners.put(partition, fixedOwner);
+            owner = fixedOwner;
+        }
+        pendingSplitsByPartition.put(partition, split);
+        pendingPartitionsByOwner.computeIfAbsent(owner, ignored -> new HashSet<>()).add(partition);
+    }
+
+    private void removeFromOwnerIndex(TopicPartition partition, @Nullable Integer owner) {
+        if (owner == null) {
+            pendingPartitionsByOwner.values().forEach(partitions -> partitions.remove(partition));
+            return;
+        }
+        final Set<TopicPartition> partitions = pendingPartitionsByOwner.get(owner);
+        if (partitions != null && partitions.remove(partition) && partitions.isEmpty()) {
+            pendingPartitionsByOwner.remove(owner);
+        }
+    }
+
+    private boolean hasPendingSplitsFor(int reader) {
+        final Set<TopicPartition> partitions = pendingPartitionsByOwner.get(reader);
+        return partitions != null && !partitions.isEmpty();
+    }
+
+    private void clearPendingSplits() {
+        pendingSplitsByPartition.clear();
+        pendingPartitionsByOwner.clear();
+    }
+
+    /**
+     * Selects owners again for every pending split after the parallelism changed, in partition
+     * order so the result is deterministic.
+     */
+    private void reindexPendingSplitsForParallelism(int numReaders) {
+        if (splitOwnersParallelism == numReaders || pendingSplitsByPartition.isEmpty()) {
+            return;
+        }
+        final List<KafkaPartitionSplit> splits = new ArrayList<>(pendingSplitsByPartition.values());
+        splits.sort(Comparator.comparing(KafkaPartitionSplit::getTopicPartition, PARTITION_ORDER));
+        clearPendingSplits();
+        resetSplitOwnersOnParallelismChange(numReaders);
+        for (KafkaPartitionSplit split : splits) {
+            enqueuePendingSplit(split, numReaders);
+        }
+    }
+
+    private boolean isKnownPartition(TopicPartition partition) {
+        return assignedSplits.containsKey(partition)
+                || pendingSplitsByPartition.containsKey(partition)
+                || recoveryGate.isPendingSplit(partition);
+    }
+
+    /** Opens the recovery gate once all readers have registered and assigns pending splits. */
+    private void openRecoveryGateIfReady() {
+        openRecoveryGateIfReady(context.registeredReaders().keySet());
+    }
+
+    private void openRecoveryGateIfReady(Set<Integer> registeredReaders) {
+        if (registeredReaders.size() < context.currentParallelism()) {
+            LOG.debug(
+                    "Waiting for the remaining readers to register before reassigning splits for"
+                            + " consumer group {} ({} of {} readers registered).",
+                    consumerGroupId,
+                    registeredReaders.size(),
+                    context.currentParallelism());
+            return;
+        }
+        LOG.info(
+                "All {} readers registered for consumer group {}, reassigning restored splits.",
+                registeredReaders.size(),
+                consumerGroupId);
+        recoveryGate.open();
+        // Splits collected while the gate was closed have no owner yet. Select one per partition
+        // in a single batch.
+        final Map<TopicPartition, KafkaPartitionSplit> splitsByPartition =
+                mergePendingSplits(Collections.emptyList());
+        clearPendingSplits();
+        ownerAssigner.reset();
+        splitOwners.clear();
+        LOG.info(
+                "Reassigning {} pending split(s) to {} readers with strategy {} for consumer"
+                        + " group {}.",
+                splitsByPartition.size(),
+                registeredReaders.size(),
+                ownerAssigner.strategyName(),
+                consumerGroupId);
+        addPartitionSplitChangeToPendingAssignments(splitsByPartition.values());
+        assignPendingPartitionSplits(registeredReaders);
+    }
+
+    /**
+     * Merges splits awaiting recovery reassignment, later sources winning: fallbackSplits,
+     * pendingSplitsByPartition, reader reports, returned splits.
+     */
+    private Map<TopicPartition, KafkaPartitionSplit> mergePendingSplits(
+            Collection<KafkaPartitionSplit> fallbackSplits) {
+        final Map<TopicPartition, KafkaPartitionSplit> splitsByPartition = new LinkedHashMap<>();
+        for (KafkaPartitionSplit split : fallbackSplits) {
+            splitsByPartition.put(split.getTopicPartition(), split);
+        }
+        splitsByPartition.putAll(pendingSplitsByPartition);
+        for (KafkaPartitionSplit split : recoveryGate.pendingReportedSplits()) {
+            splitsByPartition.put(split.getTopicPartition(), split);
+        }
+        for (KafkaPartitionSplit split : recoveryGate.pendingReturnedSplits()) {
+            // Returned splits carry a newer position than reader reports.
+            splitsByPartition.put(split.getTopicPartition(), split);
+        }
+        return splitsByPartition;
     }
 
     @Override
@@ -368,17 +720,27 @@ public class KafkaSourceEnumerator
 
         final PartitionChange partitionChange =
                 getPartitionChange(fetchedPartitions, !initialDiscoveryFinished);
-        // A bounded source must reach handlePartitionSplitChanges even when nothing changed, as
-        // that is where its readers are signalled. After a restore every subscribed partition is
+        // A bounded source must reach finishPartitionDiscovery even when nothing changed, as
+        // that is where its readers are signaled. After a restore every subscribed partition is
         // already assigned, so the change is empty.
-        final boolean boundedOneTimeDiscovery =
-                boundedness == Boundedness.BOUNDED && partitionDiscoveryIntervalMs <= 0;
-        if (partitionChange.isEmpty() && !boundedOneTimeDiscovery) {
+        if (partitionChange.isEmpty()) {
+            if (boundedness == Boundedness.BOUNDED && partitionDiscoveryIntervalMs <= 0) {
+                finishPartitionDiscovery();
+            }
             return;
         }
         context.callAsync(
                 () -> initializePartitionSplits(partitionChange),
                 this::handlePartitionSplitChanges);
+    }
+
+    private void finishPartitionDiscovery() {
+        initialDiscoveryFinished = true;
+        noMoreNewPartitionSplits = partitionDiscoveryIntervalMs <= 0;
+        if (partitionDiscoveryIntervalMs <= 0) {
+            LOG.debug("Partition discovery is disabled.");
+        }
+        assignPendingPartitionSplits(context.registeredReaders().keySet());
     }
 
     /**
@@ -462,19 +824,13 @@ public class KafkaSourceEnumerator
         if (t != null) {
             throw new FlinkRuntimeException("Failed to initialize partition splits due to ", t);
         }
-        initialDiscoveryFinished = true;
-        if (partitionDiscoveryIntervalMs <= 0) {
-            LOG.debug("Partition discovery is disabled.");
-            noMoreNewPartitionSplits = true;
-        }
         List<KafkaPartitionSplit> newPartitionSplits = new ArrayList<>();
+        final Set<TopicPartition> knownPartitions = getKnownPartitions();
         for (KafkaPartitionSplit split : partitionSplitChange.newPartitionSplits) {
-            TopicPartition partition = split.getTopicPartition();
-            KafkaPartitionSplit pendingSplit = unassignedSplits.get(partition);
-            // A checkpoint split can arrive while initialization runs on a worker. Its
-            // position takes precedence over a late discovery result; only MIGRATED needs init.
-            if (assignedSplits.containsKey(partition)
-                    || (pendingSplit != null && !pendingSplit.isMigrated())) {
+            final TopicPartition partition = split.getTopicPartition();
+            // Skip known partitions: reported offsets take precedence, and overlapping discovery
+            // callbacks must not assign the same partition twice.
+            if (!knownPartitions.add(partition)) {
                 LOG.debug("Ignoring stale initialization for known partition {}", partition);
                 continue;
             }
@@ -484,100 +840,110 @@ public class KafkaSourceEnumerator
         LOG.info("Partition split changes: {}", partitionSplitChange);
         // TODO: Handle removed partitions.
         addPartitionSplitChangeToPendingAssignments(newPartitionSplits);
-        assignPendingPartitionSplits(context.registeredReaders().keySet());
+        finishPartitionDiscovery();
     }
 
     // This method should only be invoked in the coordinator executor thread.
     private void addPartitionSplitChangeToPendingAssignments(
             Collection<KafkaPartitionSplit> newPartitionSplits) {
-        int numReaders = context.currentParallelism();
-        Map<TopicPartition, KafkaPartitionSplit> splitsByPartition = new HashMap<>();
+        if (newPartitionSplits.isEmpty()) {
+            return;
+        }
+        if (!recoveryGate.isOpen()) {
+            // Owners are selected once when the gate opens. Until then keep the latest split per
+            // physical partition.
+            newPartitionSplits.forEach(
+                    split -> pendingSplitsByPartition.put(split.getTopicPartition(), split));
+            return;
+        }
+        final int numReaders = context.currentParallelism();
+        // Split equality includes offsets. If a batch repeats a partition, its last supplied
+        // position wins.
+        final Map<TopicPartition, KafkaPartitionSplit> splitsByPartition = new LinkedHashMap<>();
         newPartitionSplits.forEach(
                 split -> splitsByPartition.put(split.getTopicPartition(), split));
-        // Split equality includes offsets. Replace pending physical copies across all owners
-        // once per batch; if a batch repeats a partition, its last supplied position wins.
-        pendingPartitionSplitAssignment
-                .values()
-                .forEach(
-                        pending ->
-                                pending.removeIf(
-                                        previous ->
-                                                splitsByPartition.containsKey(
-                                                        previous.getTopicPartition())));
-        pendingPartitionSplitAssignment.values().removeIf(Set::isEmpty);
         List<KafkaPartitionSplit> sortedSplits = new ArrayList<>(splitsByPartition.values());
-        sortedSplits.sort(
-                Comparator.comparing(
-                                (KafkaPartitionSplit split) -> split.getTopicPartition().topic())
-                        .thenComparingInt(split -> split.getTopicPartition().partition()));
+        if (ownerAssigner.requiresPartitionOrder()) {
+            sortedSplits.sort(
+                    Comparator.comparing(KafkaPartitionSplit::getTopicPartition, PARTITION_ORDER));
+        }
+        reindexPendingSplitsForParallelism(numReaders);
         for (KafkaPartitionSplit split : sortedSplits) {
-            int ownerReader = splitOwnerSelector.getSplitOwner(split, numReaders);
-            checkState(
-                    ownerReader >= 0 && ownerReader < numReaders,
-                    "Invalid split owner %s for split %s with current parallelism %s",
-                    ownerReader,
-                    split,
-                    numReaders);
-            pendingPartitionSplitAssignment
-                    .computeIfAbsent(ownerReader, r -> new HashSet<>())
-                    .add(split);
+            // Keep one pending copy per physical partition.
+            enqueuePendingSplit(split, numReaders);
         }
         LOG.debug(
-                "Assigned {} to {} readers of consumer group {}.",
-                newPartitionSplits,
+                "Added {} to pending assignments for {} readers of consumer group {}.",
+                sortedSplits,
                 numReaders,
                 consumerGroupId);
     }
 
     // This method should only be invoked in the coordinator executor thread.
     private void assignPendingPartitionSplits(Set<Integer> pendingReaders) {
+        if (!recoveryGate.isOpen()) {
+            // Hold assignments until all readers have registered.
+            return;
+        }
         Map<Integer, List<KafkaPartitionSplit>> incrementalAssignment = new HashMap<>();
-
-        // Check if there's any pending splits for given readers
-        for (int pendingReader : pendingReaders) {
-            checkReaderRegistered(pendingReader);
-
-            // Remove pending assignment for the reader
-            final Set<KafkaPartitionSplit> pendingAssignmentForReader =
-                    pendingPartitionSplitAssignment.remove(pendingReader);
-
-            if (pendingAssignmentForReader != null && !pendingAssignmentForReader.isEmpty()) {
-                // Put pending assignment into incremental assignment
-                incrementalAssignment
-                        .computeIfAbsent(pendingReader, (ignored) -> new ArrayList<>())
-                        .addAll(pendingAssignmentForReader);
-
-                // Mark pending partitions as already assigned
-                pendingAssignmentForReader.forEach(
-                        split -> {
-                            assignedSplits.put(split.getTopicPartition(), split);
-                            unassignedSplits.remove(split.getTopicPartition());
-                        });
+        // Owners are chosen when splits become pending. They only need to be chosen again after
+        // the parallelism changed.
+        reindexPendingSplitsForParallelism(context.currentParallelism());
+        for (int reader : pendingReaders) {
+            final Set<TopicPartition> partitions = pendingPartitionsByOwner.remove(reader);
+            if (partitions == null || partitions.isEmpty()) {
+                continue;
             }
+            final List<TopicPartition> sortedPartitions = new ArrayList<>(partitions);
+            sortedPartitions.sort(PARTITION_ORDER);
+            final List<KafkaPartitionSplit> splits = new ArrayList<>(sortedPartitions.size());
+            for (TopicPartition partition : sortedPartitions) {
+                final KafkaPartitionSplit split = pendingSplitsByPartition.remove(partition);
+                splits.add(split);
+                assignedSplits.put(partition, split);
+                unassignedSplits.remove(partition);
+                recoveryGate.removePendingSplit(partition);
+            }
+            incrementalAssignment.put(reader, splits);
         }
 
         // Assign pending splits to readers
         if (!incrementalAssignment.isEmpty()) {
-            LOG.info("Assigning splits to readers {}", incrementalAssignment);
+            LOG.info(
+                    "Assigning splits for consumer group {} with strategy {}, split count per"
+                            + " reader: {}",
+                    consumerGroupId,
+                    ownerAssigner.strategyName(),
+                    incrementalAssignment.entrySet().stream()
+                            .collect(
+                                    Collectors.toMap(
+                                            Map.Entry::getKey, entry -> entry.getValue().size())));
+            LOG.debug("Assigning splits to readers {}", incrementalAssignment);
             context.assignSplits(new SplitsAssignment<>(incrementalAssignment));
         }
 
-        // If periodically partition discovery is disabled and the initializing discovery has done,
-        // signal NoMoreSplitsEvent to pending readers
-        if (noMoreNewPartitionSplits && boundedness == Boundedness.BOUNDED) {
-            LOG.debug(
-                    "No more KafkaPartitionSplits to assign. Sending NoMoreSplitsEvent to reader {}"
-                            + " in consumer group {}.",
-                    pendingReaders,
-                    consumerGroupId);
-            pendingReaders.forEach(context::signalNoMoreSplits);
-        }
+        signalNoMoreSplitsIfDone();
     }
 
-    private void checkReaderRegistered(int readerId) {
-        if (!context.registeredReaders().containsKey(readerId)) {
-            throw new IllegalStateException(
-                    String.format("Reader %d is not registered to source coordinator", readerId));
+    /**
+     * Signals NoMoreSplitsEvent to every registered reader with nothing left to receive. Checking
+     * all readers covers readers skipped while other returned splits were still pending.
+     */
+    private void signalNoMoreSplitsIfDone() {
+        if (noMoreNewPartitionSplits
+                && boundedness == Boundedness.BOUNDED
+                && !recoveryGate.hasPendingReportedSplits()
+                && !recoveryGate.hasPendingReturnedSplits()) {
+            for (int reader : context.registeredReaders().keySet()) {
+                if (!hasPendingSplitsFor(reader) && readersWithNoMoreSplits.add(reader)) {
+                    LOG.debug(
+                            "No more KafkaPartitionSplits to assign. Sending NoMoreSplitsEvent to"
+                                    + " reader {} in consumer group {}.",
+                            reader,
+                            consumerGroupId);
+                    context.signalNoMoreSplits(reader);
+                }
+            }
         }
     }
 
@@ -593,11 +959,7 @@ public class KafkaSourceEnumerator
                     }
                 };
 
-        assignedSplits.keySet().forEach(dedupOrMarkAsRemoved);
-        pendingPartitionSplitAssignment.forEach(
-                (reader, splits) ->
-                        splits.forEach(
-                                split -> dedupOrMarkAsRemoved.accept(split.getTopicPartition())));
+        getKnownPartitions().forEach(dedupOrMarkAsRemoved);
 
         if (!newPartitions.isEmpty()) {
             LOG.info("Discovered new partitions: {}", newPartitions);
@@ -620,6 +982,19 @@ public class KafkaSourceEnumerator
         return new PartitionChange(initialPartitions, newPartitions, removedPartitions);
     }
 
+    private Set<TopicPartition> getKnownPartitions() {
+        Set<TopicPartition> knownPartitions = new HashSet<>(assignedSplits.keySet());
+        knownPartitions.addAll(pendingSplitsByPartition.keySet());
+        recoveryGate
+                .pendingReportedSplits()
+                .forEach(split -> knownPartitions.add(split.getTopicPartition()));
+        recoveryGate
+                .pendingReturnedSplits()
+                .forEach(split -> knownPartitions.add(split.getTopicPartition()));
+
+        return knownPartitions;
+    }
+
     private AdminClient getKafkaAdminClient() {
         Properties adminClientProps = new Properties();
         deepCopyProperties(properties, adminClientProps);
@@ -636,9 +1011,8 @@ public class KafkaSourceEnumerator
         return new PartitionOffsetsRetrieverImpl(adminClient, groupId);
     }
 
-    @VisibleForTesting
-    Map<Integer, Set<KafkaPartitionSplit>> getPendingPartitionSplitAssignment() {
-        return pendingPartitionSplitAssignment;
+    Map<TopicPartition, KafkaPartitionSplit> getPendingSplitsByPartition() {
+        return pendingSplitsByPartition;
     }
 
     /**

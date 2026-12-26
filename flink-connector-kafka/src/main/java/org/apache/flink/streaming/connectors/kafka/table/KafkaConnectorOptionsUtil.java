@@ -26,6 +26,7 @@ import org.apache.flink.configuration.ReadableConfig;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.kafka.sink.KafkaPartitioner;
 import org.apache.flink.connector.kafka.source.KafkaPropertiesUtil;
+import org.apache.flink.connector.kafka.source.enumerator.KafkaSplitAssignStrategy;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.streaming.connectors.kafka.config.BoundedMode;
 import org.apache.flink.streaming.connectors.kafka.config.StartupMode;
@@ -59,6 +60,7 @@ import java.util.Properties;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
+import static org.apache.flink.connector.kafka.source.KafkaSourceOptions.SPLIT_ASSIGNMENT_STRATEGY;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.DELIVERY_GUARANTEE;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.KEY_FIELDS;
 import static org.apache.flink.streaming.connectors.kafka.table.KafkaConnectorOptions.KEY_FIELDS_PREFIX;
@@ -390,6 +392,31 @@ class KafkaConnectorOptionsUtil {
             default:
                 throw new TableException(
                         "Unsupported bounded mode. Validator should have checked that.");
+        }
+    }
+
+    public static void configureSplitAssignment(
+            ReadableConfig tableOptions, Properties properties) {
+        final String key = SPLIT_ASSIGNMENT_STRATEGY.key();
+        // Only an explicit table option overrides properties.split-assignment-strategy.
+        final Optional<String> strategy = tableOptions.getOptional(SPLIT_ASSIGNMENT_STRATEGY);
+        if (strategy.isPresent() && strategy.get().trim().isEmpty()) {
+            throw new ValidationException(
+                    "'" + SPLIT_ASSIGNMENT_STRATEGY.key() + "' must be 'hash' or 'balanced'.");
+        }
+        strategy.ifPresent(value -> properties.setProperty(key, value));
+        if (!properties.containsKey(key)) {
+            return;
+        }
+        try {
+            properties.setProperty(
+                    key, KafkaSplitAssignStrategy.fromProperties(properties).value());
+        } catch (IllegalArgumentException e) {
+            final String option =
+                    strategy.isPresent()
+                            ? SPLIT_ASSIGNMENT_STRATEGY.key()
+                            : PROPERTIES_PREFIX + key;
+            throw new ValidationException("Invalid '" + option + "'. " + e.getMessage(), e);
         }
     }
 
