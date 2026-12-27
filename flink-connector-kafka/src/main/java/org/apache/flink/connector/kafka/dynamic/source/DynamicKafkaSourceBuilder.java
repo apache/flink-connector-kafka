@@ -348,7 +348,10 @@ public class DynamicKafkaSourceBuilder<T> {
                             + "becomes unavailable.",
                     ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
                     normalizedOffsetReset,
-                    startingOffsetsInitializer.getAutoOffsetResetStrategy().name().toLowerCase(),
+                    startingOffsetsInitializer
+                            .getAutoOffsetResetStrategy()
+                            .name()
+                            .toLowerCase(Locale.ROOT),
                     normalizedOffsetReset);
         }
     }

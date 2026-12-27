@@ -41,6 +41,7 @@ import java.lang.reflect.Type;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Random;
@@ -499,13 +500,16 @@ public class KafkaSourceBuilder<OUT> {
                         startingOffsetsInitializer
                                 .getAutoOffsetResetStrategy()
                                 .name()
-                                .toLowerCase(),
+                                .toLowerCase(Locale.ROOT),
                         normalizedOffsetReset);
             }
         }
         maybeOverride(
                 ConsumerConfig.AUTO_OFFSET_RESET_CONFIG,
-                startingOffsetsInitializer.getAutoOffsetResetStrategy().name().toLowerCase(),
+                startingOffsetsInitializer
+                        .getAutoOffsetResetStrategy()
+                        .name()
+                        .toLowerCase(Locale.ROOT),
                 false);
 
         // If the source is bounded, do not run periodic partition discovery.
