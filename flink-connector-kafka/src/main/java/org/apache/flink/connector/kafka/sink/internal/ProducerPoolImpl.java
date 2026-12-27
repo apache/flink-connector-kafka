@@ -34,6 +34,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
@@ -224,13 +225,7 @@ public class ProducerPoolImpl implements ProducerPool {
     @Override
     public FlinkKafkaInternalProducer<byte[], byte[]> getTransactionalProducer(
             String transactionalId, long checkpointId) {
-        FlinkKafkaInternalProducer<byte[], byte[]> producer = producerPool.poll();
-        if (producer == null) {
-            producer = new FlinkKafkaInternalProducer<>(kafkaProducerConfig, transactionalId);
-            producerInit.accept(producer);
-        } else if (transactionalId != null) {
-            producer.setTransactionId(transactionalId);
-        }
+        FlinkKafkaInternalProducer<byte[], byte[]> producer = pollOrCreateProducer(transactionalId);
         if (transactionalId != null) {
             // first keep track of the transaction and producer because initTransaction may be
             // interrupted
@@ -252,9 +247,71 @@ public class ProducerPoolImpl implements ProducerPool {
         return producer;
     }
 
+    /**
+     * Takes a producer from the pool, or creates one, and sets it up for the given transactional
+     * id. At this point the producer is neither in the pool nor tracked as an ongoing transaction,
+     * so it is closed here if the setup fails.
+     */
+    private FlinkKafkaInternalProducer<byte[], byte[]> pollOrCreateProducer(
+            @Nullable String transactionalId) {
+        FlinkKafkaInternalProducer<byte[], byte[]> producer = producerPool.poll();
+        try {
+            if (producer == null) {
+                producer = new FlinkKafkaInternalProducer<>(kafkaProducerConfig, transactionalId);
+                producerInit.accept(producer);
+            } else if (transactionalId != null) {
+                producer.setTransactionId(transactionalId);
+            }
+        } catch (RuntimeException e) {
+            closeProducer(producer);
+            throw e;
+        }
+        return producer;
+    }
+
     @Override
     public Collection<CheckpointTransaction> getOngoingTransactions() {
-        return new ArrayList<>(transactionalIdsByCheckpoint.keySet());
+        List<CheckpointTransaction> ongoing = new ArrayList<>(transactionalIdsByCheckpoint.size());
+        for (Map.Entry<CheckpointTransaction, String> entry :
+                transactionalIdsByCheckpoint.entrySet()) {
+            CheckpointTransaction transaction = entry.getKey();
+            ProducerEntry producerEntry = producerByTransactionalId.get(entry.getValue());
+            FlinkKafkaInternalProducer<byte[], byte[]> producer =
+                    producerEntry == null ? null : producerEntry.getProducer();
+            if (producer == null) {
+                // restored from state; keep what the state knows
+                ongoing.add(transaction);
+            } else {
+                ongoing.add(
+                        new CheckpointTransaction(
+                                transaction.getTransactionalId(),
+                                transaction.getCheckpointId(),
+                                producer.getProducerId(),
+                                producer.getEpoch()));
+            }
+        }
+        return ongoing;
+    }
+
+    @Override
+    public void abortRestoredTransaction(String transactionalId) {
+        ProducerEntry producerEntry = producerByTransactionalId.get(transactionalId);
+        checkState(
+                producerEntry != null && producerEntry.getProducer() == null,
+                "Transaction %s is not a restored transaction without a producer: %s",
+                transactionalId,
+                producerEntry);
+        FlinkKafkaInternalProducer<byte[], byte[]> producer = pollOrCreateProducer(transactionalId);
+        try {
+            // bumps the epoch, which aborts the transaction the broker holds under this id
+            producer.initTransactions();
+        } catch (RuntimeException e) {
+            closeProducer(producer);
+            throw e;
+        }
+        // the restored null entry stays; do not register the producer under transactionalId
+        recycleProducer(producer);
+        LOG.debug("Aborted restored transaction {}", transactionalId);
     }
 
     @VisibleForTesting

@@ -141,8 +141,19 @@ public enum TransactionAbortStrategyImpl {
             // look only at transactions coming from this application
             // remove transactions that are owned by the committer
             TransactionAborter transactionAborter = context.getTransactionAborter();
+            Set<String> supersededTransactions =
+                    context.getSupersededPrecommittedTransactionalIds(openTransactionsForSubtask);
             for (String name : openTransactionsForSubtask) {
                 if (context.getPrecommittedTransactionalIds().contains(name)) {
+                    if (supersededTransactions.contains(name)) {
+                        // The broker reported a later transaction under this id than the one the
+                        // committer is about to commit, so that commit cannot succeed. Abort the
+                        // reported transaction so that it does not pin the last stable offset
+                        // until the transaction timeout, but keep the id reserved until the
+                        // producer pool releases it.
+                        context.abortSupersededPrecommittedTransaction(name);
+                        continue;
+                    }
                     LOG.debug(
                             "Skipping transaction {} because it's in the list of transactions to be committed",
                             name);
@@ -205,6 +216,27 @@ public enum TransactionAbortStrategyImpl {
          * the committer state.
          */
         Set<String> getPrecommittedTransactionalIds();
+
+        /**
+         * Returns the precommitted transactional ids among the given ones under which the broker
+         * reported a later, still ongoing transaction than the precommitted one, opened after the
+         * id was reused under a newer producer epoch or a different producer id. The precommitted
+         * transaction is then already committed or aborted, and the committer cannot commit it
+         * again.
+         *
+         * <p>The given ids are the ones that the listing reported as open for this subtask. Only
+         * those of them that are precommitted and whose state recorded the producer id and epoch
+         * are looked up on the broker; state that did not record them keeps the previous behavior.
+         */
+        Set<String> getSupersededPrecommittedTransactionalIds(
+                Collection<String> openTransactionalIds);
+
+        /**
+         * Aborts the broker-side transaction reported under a superseded precommitted transactional
+         * id, without releasing the id; it stays reserved until the producer pool releases it, see
+         * {@link ProducerPool#abortRestoredTransaction(String)}.
+         */
+        void abortSupersededPrecommittedTransaction(String transactionalId);
 
         long getStartCheckpointId();
 

@@ -122,7 +122,7 @@ This file provides guidance for AI coding agents working with the Apache Flink K
 
 ### Changing checkpointed state
 
-Splits, enumerator state, writer state and committables are written by `SimpleVersionedSerializer` implementations. Current versions: `KafkaPartitionSplitSerializer` 0, `KafkaSourceEnumStateSerializer` 4, `KafkaWriterStateSerializer` 2, `KafkaCommittableSerializer` 1, `DynamicKafkaSourceSplitSerializer` 2, `DynamicKafkaSourceEnumStateSerializer` 4.
+Splits, enumerator state, writer state and committables are written by `SimpleVersionedSerializer` implementations. Current versions: `KafkaPartitionSplitSerializer` 0, `KafkaSourceEnumStateSerializer` 4, `KafkaWriterStateSerializer` 3, `KafkaCommittableSerializer` 1, `DynamicKafkaSourceSplitSerializer` 2, `DynamicKafkaSourceEnumStateSerializer` 4.
 
 1. Bump the version and keep a read path for every older version
 2. Enum ordinals written to state (for example `TransactionOwnership`) must not be reordered
@@ -130,7 +130,7 @@ Splits, enumerator state, writer state and committables are written by `SimpleVe
 
 ### Bumping `kafka.version`
 
-1. Re-check the reflection in `FlinkKafkaInternalProducer`
+1. Re-check the reflection in `FlinkKafkaInternalProducer`, and in `AdminUtilsTest`, which builds a `DescribeTransactionsResult` through Kafka internals
 2. Update `flink-sql-connector-kafka/src/main/resources/META-INF/NOTICE`
 3. Update `DockerImageVersions` in the test utils: `APACHE_KAFKA` follows `kafka.version`, `CP_KAFKA` and `SCHEMA_REGISTRY` follow `confluent.version`
 4. Verify: `dependency:tree` for new transitive dependencies, the license check from CI, the full ITCase suite
