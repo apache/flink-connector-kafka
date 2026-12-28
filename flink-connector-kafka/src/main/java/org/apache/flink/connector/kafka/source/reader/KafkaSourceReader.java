@@ -21,6 +21,7 @@ package org.apache.flink.connector.kafka.source.reader;
 import org.apache.flink.annotation.Internal;
 import org.apache.flink.annotation.VisibleForTesting;
 import org.apache.flink.api.connector.source.SourceReaderContext;
+import org.apache.flink.api.connector.source.util.ratelimit.RateLimiterStrategy;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.connector.base.source.reader.RecordEmitter;
 import org.apache.flink.connector.base.source.reader.RecordsWithSplitIds;
@@ -74,7 +75,27 @@ public class KafkaSourceReader<T>
             Configuration config,
             SourceReaderContext context,
             KafkaSourceReaderMetrics kafkaSourceReaderMetrics) {
-        super(kafkaSourceFetcherManager, recordEmitter, config, context);
+        this(
+                elementsQueue,
+                kafkaSourceFetcherManager,
+                recordEmitter,
+                config,
+                context,
+                kafkaSourceReaderMetrics,
+                RateLimiterStrategy.noOp());
+    }
+
+    public KafkaSourceReader(
+            FutureCompletingBlockingQueue<RecordsWithSplitIds<ConsumerRecord<byte[], byte[]>>>
+                    elementsQueue,
+            KafkaSourceFetcherManager kafkaSourceFetcherManager,
+            RecordEmitter<ConsumerRecord<byte[], byte[]>, T, KafkaPartitionSplitState>
+                    recordEmitter,
+            Configuration config,
+            SourceReaderContext context,
+            KafkaSourceReaderMetrics kafkaSourceReaderMetrics,
+            RateLimiterStrategy<KafkaPartitionSplit> rateLimiterStrategy) {
+        super(kafkaSourceFetcherManager, recordEmitter, null, config, context, rateLimiterStrategy);
         this.offsetsToCommit = Collections.synchronizedSortedMap(new TreeMap<>());
         this.partitionsWithoutOffsetToCommit = Collections.synchronizedSortedMap(new TreeMap<>());
         this.offsetsOfFinishedSplits = new ConcurrentHashMap<>();
