@@ -195,6 +195,7 @@ Splits, enumerator state, writer state and committables are written by `SimpleVe
 - Always push to your fork, not directly to `apache/flink-connector-kafka`
 - Rebase onto the latest target branch before submitting; the repository only accepts squash and rebase merges
 - Branches: `main` is the next major connector version; `v<major>.<minor>` are release branches. Artifacts are versioned `<connector version>-<flink major.minor>`.
+- Supported release branches: `v5.1` (Flink 2.2 to 2.4) and `v3.4` (Flink 1.20). Open backports only against these; the other `v<major>.<minor>` branches get no more releases. A new minor release ends support for the previous minor of the same major version. Keep this list in sync with the release branches in `.github/workflows/weekly.yml`.
 - For user-visible behaviour changes, breaking changes, or new options: fill in the **Release Notes** field on the JIRA ticket.
 
 ### AI-assisted contributions
