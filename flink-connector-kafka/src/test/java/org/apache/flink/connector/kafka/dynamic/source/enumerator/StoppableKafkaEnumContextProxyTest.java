@@ -111,6 +111,20 @@ public class StoppableKafkaEnumContextProxyTest {
     }
 
     @Test
+    public void testIsClosingOncePreparedForClose() throws Throwable {
+        try (MockSplitEnumeratorContext<DynamicKafkaSourceSplit> enumContext =
+                        new MockSplitEnumeratorContext<>(2);
+                StoppableKafkaEnumContextProxy enumContextProxy =
+                        createStoppableKafkaEnumContextProxy(enumContext, ACTIVE_KAFKA_CLUSTER)) {
+            assertThat(enumContextProxy.isClosing()).isFalse();
+
+            enumContextProxy.prepareForClose();
+
+            assertThat(enumContextProxy.isClosing()).isTrue();
+        }
+    }
+
+    @Test
     public void testPeriodicCallableThrowsExceptionOnActiveCluster() throws Throwable {
         try (MockSplitEnumeratorContext<DynamicKafkaSourceSplit> enumContext =
                         new MockSplitEnumeratorContext<>(2);

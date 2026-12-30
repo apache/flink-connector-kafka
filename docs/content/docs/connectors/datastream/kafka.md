@@ -225,6 +225,21 @@ KafkaSource has following options for configuration:
 - ```partition.discovery.interval.ms``` defines the interval im milliseconds for Kafka source
   to discover new partitions. See <a href="#dynamic-partition-discovery">Dynamic Partition Discovery</a>
   below for more details.
+- ```partition.discovery.retries``` defines how many times a partition discovery round that failed
+  with a retriable Kafka error, such as a timeout, is retried. A round is the listing of the
+  subscribed partitions or the offset initialization of the partitions it found, and every round
+  starts with the full number of retries. The job fails when a round uses up its retries or its
+  time budget (see ```partition.discovery.retry.timeout.ms```), and right away on an error that is
+  not retriable, such as a failed authorization. 0 by default, which disables the retries
+- ```partition.discovery.retry.backoff.ms``` defines the backoff in milliseconds before the first
+  retry, 1 second by default. It grows exponentially on later retries, and jitter is applied to it
+- ```partition.discovery.retry.backoff.max.ms``` defines the upper bound in milliseconds of the
+  backoff between retries, 10 seconds by default
+- ```partition.discovery.retry.timeout.ms``` defines the time budget in milliseconds for the retries
+  of one round, counted from the start of its first attempt, 2 minutes by default. Once it is used
+  up no retry is started and the job fails, even if retries are left. A backoff that would end
+  after the budget is shortened, so the last retry starts no later than the end of the budget. Keep
+  it, plus one Kafka admin client API timeout, below ```partition.discovery.interval.ms```
 - ```register.consumer.metrics``` specifies whether to register metrics of KafkaConsumer in Flink
 metric group
 - ```commit.offsets.on.checkpoint``` specifies whether to commit consuming offsets to Kafka brokers on checkpoint

@@ -349,6 +349,26 @@ public class KafkaSourceBuilderTest {
                         "Topic integrity check is not supported for non TopicMetadataSettable subscriber");
     }
 
+    @Test
+    public void testRejectsInvalidPartitionDiscoveryRetryOptions() {
+        assertThatThrownBy(
+                        () ->
+                                getBasicBuilder()
+                                        .setProperty(
+                                                KafkaSourceOptions.PARTITION_DISCOVERY_RETRIES
+                                                        .key(),
+                                                "3")
+                                        .setProperty(
+                                                KafkaSourceOptions
+                                                        .PARTITION_DISCOVERY_RETRY_BACKOFF_MS
+                                                        .key(),
+                                                "20000")
+                                        .build())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining(
+                        KafkaSourceOptions.PARTITION_DISCOVERY_RETRY_BACKOFF_MAX_MS.key());
+    }
+
     private KafkaSourceBuilder<String> getBasicBuilder() {
         return new KafkaSourceBuilder<String>()
                 .setBootstrapServers("testServer")

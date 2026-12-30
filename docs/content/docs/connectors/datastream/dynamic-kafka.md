@@ -317,6 +317,11 @@ There are configuration options in DynamicKafkaSourceOptions that can be configu
 In addition to this list, see the [regular Kafka connector]({{< ref "docs/connectors/datastream/kafka" >}}#additional-properties) for
 a list of applicable properties.
 
+The `partition.discovery.retries` property and its related properties apply to every Kafka cluster
+of the stream. The partition discovery of all clusters runs on one thread, so while the source
+retries against a cluster that is unreachable, the discovery for the other clusters waits. The
+source does not retry against a cluster that the Kafka metadata service no longer reports as active.
+
 ### Topic Integrity Check
 Calling `enableTopicIntegrityCheck()` on the `DynamicKafkaSourceBuilder`, or setting the property
 `scan.topic-integrity-check.enabled` to `true`, enables the

@@ -216,6 +216,16 @@ Kafka Source 支持流式和批式两种运行模式。默认情况下，KafkaSo
 - ```client.id.prefix```，指定用于 Kafka Consumer 的客户端 ID 前缀
 - ```partition.discovery.interval.ms```，定义 Kafka Source 检查新分区的时间间隔。
   请参阅下面的<a href="#dynamic-partition-discovery">动态分区检查</a>一节
+- ```partition.discovery.retries``` 指定一轮分区检查因可重试的 Kafka 错误（例如超时）失败后最多重试的次数。
+  一轮分区检查指获取订阅的分区列表，或者为发现的分区初始化 offset，每一轮都从完整的重试次数开始。
+  当某一轮用完重试次数或时间预算（见 ```partition.discovery.retry.timeout.ms```）时作业失败；
+  遇到不可重试的错误（例如鉴权失败）时作业立即失败。默认为 0，即不重试
+- ```partition.discovery.retry.backoff.ms``` 指定第一次重试之前的等待时间（毫秒），默认为 1 秒。
+  之后的重试等待时间按指数增长，并带有随机抖动
+- ```partition.discovery.retry.backoff.max.ms``` 指定重试等待时间的上限（毫秒），默认为 10 秒
+- ```partition.discovery.retry.timeout.ms``` 指定一轮分区检查中重试的总时间预算（毫秒），从第一次尝试开始计时，默认为 2 分钟。
+  预算用完后不再发起新的重试，即使还有剩余重试次数，作业也会失败。
+  如果等待时间会超出预算，则会被缩短，因此最后一次重试不晚于预算结束时开始。该值加上一次 Kafka Admin Client 的 API 超时时间应小于 ```partition.discovery.interval.ms```
 - ```register.consumer.metrics``` 指定是否在 Flink 中注册 Kafka Consumer 的指标
 - ```commit.offsets.on.checkpoint``` 指定是否在进行 checkpoint 时将消费位点提交至 Kafka broker
 - ```poll.timeout.ms``` 指定 Kafka Consumer 单次 poll 等待数据的最长时间（毫秒），默认为 10 秒。
