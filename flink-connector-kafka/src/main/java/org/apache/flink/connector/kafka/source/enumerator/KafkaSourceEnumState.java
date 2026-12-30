@@ -21,8 +21,11 @@ package org.apache.flink.connector.kafka.source.enumerator;
 import org.apache.flink.annotation.Internal;
 import org.apache.flink.connector.kafka.source.split.KafkaPartitionSplit;
 
+import org.apache.kafka.common.TopicPartition;
+
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -42,6 +45,18 @@ public class KafkaSourceEnumState {
 
     private final Map<String, String> trackedTopicIdsByName;
 
+    /**
+     * Maps each partition to the subtask ID of its owner reader. Only stored for round-robin; empty
+     * for hash, whose owners are computed from the partition and the parallelism.
+     */
+    private final Map<TopicPartition, Integer> splitOwners;
+
+    /**
+     * Source parallelism when {@link #splitOwners} was computed, or 0 if it is empty. The stored
+     * owners are reused only if the parallelism is unchanged on recovery.
+     */
+    private final int assignmentParallelism;
+
     public KafkaSourceEnumState(
             Set<SplitAndAssignmentStatus> splits, boolean initialDiscoveryFinished) {
         this(splits, initialDiscoveryFinished, Collections.emptyMap());
@@ -51,9 +66,21 @@ public class KafkaSourceEnumState {
             Set<SplitAndAssignmentStatus> splits,
             boolean initialDiscoveryFinished,
             Map<String, String> trackedTopicIdsByName) {
+        this(splits, initialDiscoveryFinished, trackedTopicIdsByName, Collections.emptyMap(), 0);
+    }
+
+    public KafkaSourceEnumState(
+            Set<SplitAndAssignmentStatus> splits,
+            boolean initialDiscoveryFinished,
+            Map<String, String> trackedTopicIdsByName,
+            Map<TopicPartition, Integer> splitOwners,
+            int assignmentParallelism) {
         this.splits = splits;
         this.initialDiscoveryFinished = initialDiscoveryFinished;
         this.trackedTopicIdsByName = trackedTopicIdsByName;
+        this.splitOwners = new HashMap<>(splitOwners);
+        this.assignmentParallelism = assignmentParallelism;
+        validateAssignment();
     }
 
     public KafkaSourceEnumState(
@@ -68,6 +95,22 @@ public class KafkaSourceEnumState {
             Collection<KafkaPartitionSplit> unassignedSplits,
             boolean initialDiscoveryFinished,
             Map<String, String> trackedTopicIdsByName) {
+        this(
+                assignedSplits,
+                unassignedSplits,
+                initialDiscoveryFinished,
+                trackedTopicIdsByName,
+                Collections.emptyMap(),
+                0);
+    }
+
+    public KafkaSourceEnumState(
+            Collection<KafkaPartitionSplit> assignedSplits,
+            Collection<KafkaPartitionSplit> unassignedSplits,
+            boolean initialDiscoveryFinished,
+            Map<String, String> trackedTopicIdsByName,
+            Map<TopicPartition, Integer> splitOwners,
+            int assignmentParallelism) {
         this.splits = new HashSet<>();
         splits.addAll(
                 assignedSplits.stream()
@@ -85,6 +128,9 @@ public class KafkaSourceEnumState {
                         .collect(Collectors.toSet()));
         this.initialDiscoveryFinished = initialDiscoveryFinished;
         this.trackedTopicIdsByName = trackedTopicIdsByName;
+        this.splitOwners = new HashMap<>(splitOwners);
+        this.assignmentParallelism = assignmentParallelism;
+        validateAssignment();
     }
 
     public Set<SplitAndAssignmentStatus> splits() {
@@ -105,6 +151,51 @@ public class KafkaSourceEnumState {
 
     public Map<String, String> trackedTopicIdsByName() {
         return trackedTopicIdsByName;
+    }
+
+    public Map<TopicPartition, Integer> splitOwners() {
+        return Collections.unmodifiableMap(splitOwners);
+    }
+
+    public int assignmentParallelism() {
+        return assignmentParallelism;
+    }
+
+    private void validateAssignment() {
+        if (splitOwners.isEmpty()) {
+            if (assignmentParallelism != 0) {
+                throw new IllegalArgumentException(
+                        "assignmentParallelism must be 0 when the global assignment is empty,"
+                                + " but was "
+                                + assignmentParallelism);
+            }
+            return;
+        }
+        if (assignmentParallelism <= 0) {
+            throw new IllegalArgumentException(
+                    "assignmentParallelism must be positive when owners are stored, but was "
+                            + assignmentParallelism);
+        }
+        final Set<TopicPartition> partitions =
+                splits.stream()
+                        .map(status -> status.split().getTopicPartition())
+                        .collect(Collectors.toSet());
+        for (Map.Entry<TopicPartition, Integer> entry : splitOwners.entrySet()) {
+            final TopicPartition partition = entry.getKey();
+            final Integer owner = entry.getValue();
+            if (owner == null || owner < 0 || owner >= assignmentParallelism) {
+                throw new IllegalArgumentException(
+                        String.format(
+                                "Invalid owner %s for partition %s with parallelism %s",
+                                owner, partition, assignmentParallelism));
+            }
+            if (!partitions.contains(partition)) {
+                throw new IllegalArgumentException(
+                        String.format(
+                                "Split owners contain partition %s that is not in the" + " splits",
+                                partition));
+            }
+        }
     }
 
     private Collection<KafkaPartitionSplit> filterByAssignmentStatus(

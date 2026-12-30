@@ -21,6 +21,7 @@ package org.apache.flink.connector.kafka.source;
 import org.apache.flink.annotation.Internal;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.ConfigOptions;
+import org.apache.flink.connector.kafka.source.enumerator.KafkaSplitAssignerType;
 
 import java.time.Duration;
 import java.util.Properties;
@@ -76,6 +77,20 @@ public class KafkaSourceOptions {
                     .defaultValue(false)
                     .withDescription(
                             "Whether to verify topic id during runtime and fail if the topic is missing or recreated");
+
+    public static final ConfigOption<KafkaSplitAssignerType> SPLIT_ASSIGNER =
+            ConfigOptions.key("scan.split-assigner")
+                    .enumType(KafkaSplitAssignerType.class)
+                    .defaultValue(KafkaSplitAssignerType.HASH)
+                    .withDescription(
+                            "Split assigner used to choose the reader that owns a Kafka partition split."
+                                    + " 'hash' (default) uses the topic-hash owner formula."
+                                    + " 'round-robin' sorts each batch of partitions by topic name"
+                                    + " and partition number and assigns them round-robin across all"
+                                    + " readers; recommended when reading multiple topics."
+                                    + " Round-robin owners are restored when the parallelism is"
+                                    + " unchanged; changing the parallelism or assigner reassigns"
+                                    + " restored partitions.");
 
     @SuppressWarnings("unchecked")
     public static <T> T getOption(

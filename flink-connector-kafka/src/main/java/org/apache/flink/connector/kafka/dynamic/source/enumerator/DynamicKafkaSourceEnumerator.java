@@ -708,7 +708,7 @@ public class DynamicKafkaSourceEnumerator
                         properties, fetchedProperties, effectiveStartingOffsetsInitializer));
 
         KafkaSourceEnumerator enumerator =
-                new KafkaSourceEnumerator(
+                KafkaSourceEnumerator.forDynamicSource(
                         KafkaSubscriber.getTopicListSubscriber(new ArrayList<>(topics)),
                         effectiveStartingOffsetsInitializer,
                         effectiveStoppingOffsetsInitializer,

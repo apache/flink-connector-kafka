@@ -37,6 +37,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 
@@ -142,6 +143,7 @@ public class DynamicKafkaSourceEnumStateSerializerTest {
 
         assertThat(dynamicKafkaSourceEnumState)
                 .usingRecursiveComparison()
+                .withEqualsForType(Objects::equals, TopicPartition.class)
                 .isEqualTo(dynamicKafkaSourceEnumStateAfterSerde);
     }
 
@@ -257,6 +259,7 @@ public class DynamicKafkaSourceEnumStateSerializerTest {
                 .containsOnlyKeys("cluster0");
         assertThat(dynamicKafkaSourceEnumState.getClusterEnumeratorStates().get("cluster0"))
                 .usingRecursiveComparison()
+                .withEqualsForType(Objects::equals, TopicPartition.class)
                 .isEqualTo(clusterState);
         KafkaStream kafkaStream = dynamicKafkaSourceEnumState.getKafkaStreams().iterator().next();
         assertThat(kafkaStream.getStreamId()).isEqualTo("stream0");
@@ -293,6 +296,7 @@ public class DynamicKafkaSourceEnumStateSerializerTest {
                 .containsOnlyKeys("cluster0");
         assertThat(dynamicKafkaSourceEnumState.getClusterEnumeratorStates().get("cluster0"))
                 .usingRecursiveComparison()
+                .withEqualsForType(Objects::equals, TopicPartition.class)
                 .isEqualTo(clusterState);
         assertThat(dynamicKafkaSourceEnumState.getRetainedClusterEnumeratorStates())
                 .containsOnlyKeys("retained-cluster");
@@ -303,6 +307,7 @@ public class DynamicKafkaSourceEnumStateSerializerTest {
         assertThat(retainedState.getRetainedUntilMs()).isEqualTo(123L);
         assertThat(retainedState.getKafkaSourceEnumState())
                 .usingRecursiveComparison()
+                .withEqualsForType(Objects::equals, TopicPartition.class)
                 .isEqualTo(retainedClusterState);
         assertThat(dynamicKafkaSourceEnumState.getPendingReportedSplitsByReader()).isEmpty();
     }
