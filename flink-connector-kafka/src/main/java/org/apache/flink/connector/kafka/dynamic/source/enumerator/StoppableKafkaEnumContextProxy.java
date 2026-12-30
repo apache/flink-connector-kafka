@@ -236,6 +236,11 @@ public class StoppableKafkaEnumContextProxy
         }
     }
 
+    /** Whether this context is closing, in which case the results of its callables are dropped. */
+    boolean isClosing() {
+        return isClosing;
+    }
+
     void prepareForClose() {
         if (subEnumeratorWorker != null) {
             // KafkaSubscriber worker thread may fail if KafkaSourceEnumerator closes its Admin

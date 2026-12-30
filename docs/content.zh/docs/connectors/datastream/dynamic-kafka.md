@@ -308,6 +308,10 @@ There are configuration options in DynamicKafkaSourceOptions that can be configu
 In addition to this list, see the [regular Kafka connector]({{< ref "docs/connectors/datastream/kafka" >}}#additional-properties) for
 a list of applicable properties.
 
+`partition.discovery.retries` 及其相关属性对 stream 中的每个 Kafka 集群生效。所有集群的分区检查在同一个线程上执行，
+因此当 source 对某个无法访问的集群进行重试时，其他集群的分区检查需要等待。
+对于 Kafka metadata service 不再报告为 active 的集群，source 不会重试。
+
 ### Topic 完整性检查
 在 `DynamicKafkaSourceBuilder` 上调用 `enableTopicIntegrityCheck()`，或将属性 `scan.topic-integrity-check.enabled`
 设置为 `true`，即可对 stream 中每个 Kafka 集群所订阅的 topic 启用

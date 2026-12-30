@@ -57,6 +57,7 @@ import java.util.Map.Entry;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -154,6 +155,11 @@ public class KafkaSourceEnumerator
 
     private final TopicIntegrityProvider topicIntegrityProvider;
 
+    private final PartitionDiscoveryRetry discoveryRetry;
+
+    // Read by the worker thread to stop retrying a discovery call once close() has started.
+    private volatile boolean closing;
+
     public KafkaSourceEnumerator(
             KafkaSubscriber subscriber,
             OffsetsInitializer startingOffsetInitializer,
@@ -200,6 +206,34 @@ public class KafkaSourceEnumerator
             Boundedness boundedness,
             KafkaSourceEnumState kafkaSourceEnumState,
             @Nullable SplitOwnerSelector splitOwnerSelector) {
+        this(
+                subscriber,
+                startingOffsetInitializer,
+                stoppingOffsetInitializer,
+                properties,
+                context,
+                boundedness,
+                kafkaSourceEnumState,
+                splitOwnerSelector,
+                () -> false);
+    }
+
+    /**
+     * @param discoveryRetryStop whether to stop retrying a failed partition discovery call, on top
+     *     of the enumerator closing. Called on the worker thread after every failed attempt. The
+     *     dynamic Kafka source uses it to stop retrying against a cluster that is no longer active,
+     *     as its clusters share one worker thread.
+     */
+    public KafkaSourceEnumerator(
+            KafkaSubscriber subscriber,
+            OffsetsInitializer startingOffsetInitializer,
+            OffsetsInitializer stoppingOffsetInitializer,
+            Properties properties,
+            SplitEnumeratorContext<KafkaPartitionSplit> context,
+            Boundedness boundedness,
+            KafkaSourceEnumState kafkaSourceEnumState,
+            @Nullable SplitOwnerSelector splitOwnerSelector,
+            BooleanSupplier discoveryRetryStop) {
         this.subscriber = subscriber;
         this.startingOffsetInitializer = startingOffsetInitializer;
         this.stoppingOffsetInitializer = stoppingOffsetInitializer;
@@ -218,6 +252,9 @@ public class KafkaSourceEnumerator
                         properties,
                         KafkaSourceOptions.PARTITION_DISCOVERY_INTERVAL_MS,
                         Long::parseLong);
+        this.discoveryRetry =
+                PartitionDiscoveryRetry.fromProperties(
+                        properties, () -> closing || discoveryRetryStop.getAsBoolean());
         this.consumerGroupId = properties.getProperty(ConsumerConfig.GROUP_ID_CONFIG);
         this.initialDiscoveryFinished = kafkaSourceEnumState.initialDiscoveryFinished();
         this.assignedSplits = indexByPartition(kafkaSourceEnumState.assignedSplits());
@@ -331,6 +368,7 @@ public class KafkaSourceEnumerator
 
     @Override
     public void close() {
+        closing = true;
         if (adminClient != null) {
             adminClient.close();
         }
@@ -347,7 +385,9 @@ public class KafkaSourceEnumerator
      * @return Set of subscribed {@link TopicPartition}s
      */
     private Set<TopicPartition> getSubscribedTopicPartitions() {
-        return subscriber.getSubscribedTopicPartitions(adminClient);
+        return discoveryRetry.call(
+                "list subscribed topic partitions",
+                () -> subscriber.getSubscribedTopicPartitions(adminClient));
     }
 
     /**
@@ -377,7 +417,10 @@ public class KafkaSourceEnumerator
             return;
         }
         context.callAsync(
-                () -> initializePartitionSplits(partitionChange),
+                () ->
+                        discoveryRetry.call(
+                                "initialize partition splits",
+                                () -> initializePartitionSplits(partitionChange)),
                 this::handlePartitionSplitChanges);
     }
 

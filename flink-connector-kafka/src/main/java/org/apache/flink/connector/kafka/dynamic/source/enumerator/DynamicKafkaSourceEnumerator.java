@@ -716,7 +716,16 @@ public class DynamicKafkaSourceEnumerator
                         assignmentContext,
                         boundedness,
                         kafkaSourceEnumState,
-                        splitOwnerSelector);
+                        splitOwnerSelector,
+                        // The discovery of all clusters runs on the one worker thread of the
+                        // source coordinator, so retries against a cluster that was removed
+                        // or whose context is closing would hold up the other clusters. Its
+                        // failure is ignored anyway, see
+                        // StoppableKafkaEnumContextProxy#wrapCallAsyncCallable. The context is
+                        // checked first: on shutdown the metadata service is already closed.
+                        () ->
+                                context.isClosing()
+                                        || !kafkaMetadataService.isClusterActive(kafkaClusterId));
 
         clusterEnumContextMap.put(kafkaClusterId, context);
         clusterEnumeratorMap.put(kafkaClusterId, enumerator);
